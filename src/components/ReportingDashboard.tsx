@@ -312,16 +312,24 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({
   }, [serverSummary, funnelMetrics.confirmedCount, filteredPatients]);
 
   const edMetrics = useMemo(() => {
-    const total = funnelMetrics.totalAppointments;
+    const total = funnelMetrics.confirmedCount;
     if (serverSummary) {
-      const { edCount } = serverSummary.ed;
+      const { edCount, edAppointmentCount } = serverSummary.ed;
       const edRate = total > 0 ? ((edCount / total) * 100).toFixed(1) : '0';
-      return { edCount, edRate };
+      return {
+        edCount,
+        edAppointmentCount: edAppointmentCount ?? edCount,
+        edRate
+      };
     }
-    const edCount = filteredPatients.filter(p => Boolean(p.isEd)).length;
+    const edAppointmentCount = filteredPatients.filter(p => Boolean(p.isEd)).length;
+    const edCount = filteredPatients.filter(p =>
+      Boolean(p.isEd) &&
+      (Boolean(p.isConfirmed) || typeof p.consultationSerial === 'number' || Boolean(p.confirmedAt))
+    ).length;
     const edRate = total > 0 ? ((edCount / total) * 100).toFixed(1) : '0';
-    return { edCount, edRate };
-  }, [serverSummary, funnelMetrics.totalAppointments, filteredPatients]);
+    return { edCount, edAppointmentCount, edRate };
+  }, [serverSummary, funnelMetrics.confirmedCount, filteredPatients]);
 
   // ==========================================
   // 2. DEPARTMENT CLEARANCE METRICS (Server SQL aggregates)
@@ -664,11 +672,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({
     });
 
     const rows = sortedForCsv.map(p => {
-      const isConfirmed = Boolean(p.isConfirmed || p.consultationSerial) ? 'Yes' : 'No';
+      const isRowConfirmed = Boolean(p.isConfirmed || p.consultationSerial || p.confirmedAt);
+      const isConfirmed = isRowConfirmed ? 'Yes' : 'No';
       const isPre = (p.status === 'Pre Consultation' || p.preConsultationAt) ? 'Yes' : 'No';
       const isPost = (p.status === 'Post Consultation' || p.postConsultationConfirmed) ? 'Yes' : 'No';
-      const instantCol = p.isInstant && Boolean(p.isConfirmed || p.consultationSerial || p.confirmedAt) ? `৳${p.instantFee || 2000}` : '-';
-      const edCol = p.isEd ? 'ED' : '-';
+      const instantCol = p.isInstant && isRowConfirmed ? `৳${p.instantFee || 2000}` : '-';
+      const edCol = p.isEd ? (isRowConfirmed ? 'ED' : 'Unconfirmed') : '-';
 
       return [
         `"${p.consultationSerial || p.serialNo || ''}"`,
@@ -1258,12 +1267,12 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({
 
               <div className="grid grid-cols-2 gap-3 pt-2">
                 <div className="bg-white p-3.5 rounded-xl border border-purple-100 shadow-2xs">
-                  <div className="text-xs font-semibold text-slate-500">Total ED Patients</div>
+                  <div className="text-xs font-semibold text-slate-500">Confirmed ED Patients</div>
                   <div className="text-2xl font-black text-purple-950 mt-1">
                     {edMetrics.edCount}
                   </div>
                   <div className="text-[11px] text-purple-700 mt-0.5 font-medium">
-                    Clinical ED Category
+                    {edMetrics.edAppointmentCount} Booked • {Math.max(0, edMetrics.edAppointmentCount - edMetrics.edCount)} Unconfirmed
                   </div>
                 </div>
 
@@ -1273,7 +1282,7 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({
                     {edMetrics.edRate}%
                   </div>
                   <div className="text-[11px] text-indigo-800 mt-0.5 font-medium">
-                    Out of {funnelMetrics.totalAppointments} Appointments
+                    Out of {funnelMetrics.confirmedCount} Confirmed
                   </div>
                 </div>
               </div>
@@ -1957,9 +1966,15 @@ export const ReportingDashboard: React.FC<ReportingDashboardProps> = ({
                       {/* ED */}
                       <td className="py-2.5 px-3 text-center whitespace-nowrap">
                         {p.isEd ? (
-                          <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-900 border border-purple-300 font-bold text-[10px]">
-                            ED
-                          </span>
+                          isRowConfirmed ? (
+                            <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-900 border border-purple-300 font-bold text-[10px]">
+                              ED
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200 font-semibold text-[10px]" title="Not counted in ED Report until confirmed">
+                              Unconfirmed
+                            </span>
+                          )
                         ) : (
                           <span className="text-slate-400 text-[11px] font-semibold">-</span>
                         )}

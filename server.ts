@@ -1724,7 +1724,8 @@ app.get('/api/reports/summary', authenticateToken, requireRole('System Admin', '
           COALESCE(SUM(CASE WHEN ${COND_POST} THEN 1 ELSE 0 END), 0) AS postConsultationCount,
           COALESCE(SUM(CASE WHEN isInstant = 1 AND ${COND_CONFIRMED} THEN 1 ELSE 0 END), 0) AS instantCount,
           COALESCE(SUM(CASE WHEN isInstant = 1 AND ${COND_CONFIRMED} THEN COALESCE(instantFee, 2000) ELSE 0 END), 0) AS instantRevenue,
-          COALESCE(SUM(CASE WHEN isEd = 1 THEN 1 ELSE 0 END), 0) AS edCount,
+          COALESCE(SUM(CASE WHEN isEd = 1 AND ${COND_CONFIRMED} THEN 1 ELSE 0 END), 0) AS edCount,
+          COALESCE(SUM(CASE WHEN isEd = 1 THEN 1 ELSE 0 END), 0) AS edAppointmentCount,
           COALESCE(SUM(CASE WHEN (${COND_POST}) AND pathologyStatus = 'Yes' THEN 1 ELSE 0 END), 0) AS pathYes,
           COALESCE(SUM(CASE WHEN (${COND_POST}) AND pathologyStatus = 'No' THEN 1 ELSE 0 END), 0) AS pathNo,
           COALESCE(SUM(CASE WHEN (${COND_POST}) AND organicStatus = 'Yes' THEN 1 ELSE 0 END), 0) AS orgYes,
@@ -1751,6 +1752,7 @@ app.get('/api/reports/summary', authenticateToken, requireRole('System Admin', '
       const instantCount = Number(s.instantCount || 0);
       const instantRevenue = Number(s.instantRevenue || 0);
       const edCount = Number(s.edCount || 0);
+      const edAppointmentCount = Number(s.edAppointmentCount || 0);
 
       const pathYes = Number(s.pathYes || 0);
       const pathNo = Number(s.pathNo || 0);
@@ -1923,7 +1925,8 @@ app.get('/api/reports/summary', authenticateToken, requireRole('System Admin', '
           instantRevenue
         },
         ed: {
-          edCount
+          edCount,
+          edAppointmentCount
         },
         departments: {
           totalPost: postConsultationCount,
@@ -2044,7 +2047,8 @@ app.get('/api/reports/summary', authenticateToken, requireRole('System Admin', '
   const instantPatients = filtered.filter((p: any) => Boolean(p.isInstant) && isPatientConfirmedLocal(p));
   const instantCount = instantPatients.length;
   const instantRevenue = instantPatients.reduce((sum: number, p: any) => sum + (p.instantFee != null ? Number(p.instantFee) : 2000), 0);
-  const edCount = filtered.filter((p: any) => Boolean(p.isEd)).length;
+  const edAppointmentCount = filtered.filter((p: any) => Boolean(p.isEd)).length;
+  const edCount = filtered.filter((p: any) => Boolean(p.isEd) && isPatientConfirmedLocal(p)).length;
 
   const pathYes = postPatients.filter((p: any) => p.pathologyStatus === 'Yes').length;
   const pathNo = postPatients.filter((p: any) => p.pathologyStatus === 'No').length;
@@ -2158,7 +2162,8 @@ app.get('/api/reports/summary', authenticateToken, requireRole('System Admin', '
       instantRevenue
     },
     ed: {
-      edCount
+      edCount,
+      edAppointmentCount
     },
     departments: {
       totalPost: postConsultationCount,

@@ -703,6 +703,7 @@ export interface ReportsSummaryResponse {
   };
   ed: {
     edCount: number;
+    edAppointmentCount?: number;
   };
   departments: {
     totalPost: number;
