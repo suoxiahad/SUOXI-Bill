@@ -463,7 +463,7 @@ export const AppointmentImporter: React.FC<AppointmentImporterProps> = ({
       return;
     }
 
-    const recordsToSave = selectedRecords.map(p => ({
+    const recordsToSave = selectedRecords.map(({ phoneNote: _pn, isUnusualPhone: _up, ...p }) => ({
       ...p,
       appointmentDate: selectedDate,
       isInstant: Boolean(p.isInstant),
@@ -790,6 +790,15 @@ export const AppointmentImporter: React.FC<AppointmentImporterProps> = ({
               </div>
             </div>
 
+            {parsedPreview.some(p => p.isUnusualPhone || p.phoneNote) && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-900 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  {parsedPreview.filter(p => p.isUnusualPhone || p.phoneNote).length} row(s) had extra phone numbers or text inside the Phone column. Primary mobile number was kept in Phone Number and extra details were moved to Remark (you can also edit any phone inline below before importing).
+                </span>
+              </div>
+            )}
+
             <div className="overflow-x-auto border border-slate-200 rounded-xl">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100 text-slate-700 uppercase text-[10px]">
@@ -841,7 +850,28 @@ export const AppointmentImporter: React.FC<AppointmentImporterProps> = ({
                         {formatDateDisplay(p.appointmentDate || selectedDate)}
                       </td>
                       <td className="px-3 py-2 font-semibold text-slate-900">{p.name}</td>
-                      <td className="px-3 py-2 text-slate-700">{p.phone}</td>
+                      <td className="px-3 py-2 text-slate-700">
+                        <div className="flex items-center gap-1.5 min-w-[130px]">
+                          <input
+                            type="text"
+                            maxLength={95}
+                            value={p.phone}
+                            onChange={(e) => {
+                              const nextPhone = e.target.value;
+                              setParsedPreview(prev => prev.map((item, i) => i === idx ? { ...item, phone: nextPhone } : item));
+                            }}
+                            className={`w-full px-2 py-1 rounded border text-xs bg-white/80 focus:outline-none focus:ring-1 focus:ring-emerald-500 ${
+                              p.isUnusualPhone ? 'border-amber-300 text-amber-900' : 'border-transparent hover:border-slate-300 text-slate-700'
+                            }`}
+                            title={p.phoneNote || 'Click to edit phone number before importing'}
+                          />
+                          {(p.isUnusualPhone || p.phoneNote) && (
+                            <span title={p.phoneNote || 'Non-standard or auto-cleaned phone'} className="shrink-0 text-amber-600">
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-3 py-2">{p.gender}</td>
                       <td className="px-3 py-2">{p.age || '—'}</td>
                       <td className="px-3 py-2 text-slate-700 max-w-xs truncate" title={p.address || ''}>

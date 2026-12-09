@@ -347,6 +347,47 @@ const DEMO_PATIENTS_LIST: Patient[] = [
 
 const INITIAL_PATIENTS: Patient[] = [];
 
+export const AUTH_EXPIRED_EVENT = 'suoxi:auth-expired';
+
+export function isAuthFailureResponse(status: number, message?: string): boolean {
+  if (status === 401) return true;
+  if (status === 403 && message && /invalid or expired token|authentication required|expired token|invalid token/i.test(message)) {
+    return true;
+  }
+  return false;
+}
+
+export function notifyAuthExpiredIfNeeded(status: number, message?: string): boolean {
+  if (!isAuthFailureResponse(status, message)) return false;
+  const hadSession = Boolean(getActiveUser());
+  setActiveUser(null);
+  if (typeof window !== 'undefined' && hadSession) {
+    window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT, {
+      detail: {
+        message: message || 'Session expired or invalid. Please sign in again.'
+      }
+    }));
+  }
+  return true;
+}
+
+async function inspectResponseAuthError(res: Response): Promise<string | undefined> {
+  if (res.ok) return undefined;
+  let errMsg = '';
+  try {
+    const cloned = res.clone();
+    const data = await cloned.json();
+    errMsg = data?.error || data?.message || '';
+  } catch {
+    try {
+      const cloned = res.clone();
+      errMsg = (await cloned.text()).slice(0, 200);
+    } catch {}
+  }
+  notifyAuthExpiredIfNeeded(res.status, errMsg);
+  return errMsg;
+}
+
 // Helper to get auth header
 function getAuthHeader(): Record<string, string> {
   try {
@@ -523,6 +564,8 @@ export const fetchInitApi = async (
           quotationsTruncated: Boolean(data.quotationsTruncated)
         };
       }
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('Init API fetch failed, using local caches:', err);
@@ -569,7 +612,10 @@ export const fetchChangesApi = async (since: number): Promise<ChangesDataRespons
     const res = await fetch(`/api/changes?since=${encodeURIComponent(String(since))}&t=${Date.now()}`, {
       headers: getAuthHeader()
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await inspectResponseAuthError(res);
+      return null;
+    }
 
     const data = await res.json();
     if (!data) return null;
@@ -632,6 +678,8 @@ export const fetchPatientsSummaryApi = async (): Promise<PatientSummary | null> 
     const res = await fetch(`/api/patients/summary?t=${Date.now()}`, { headers: getAuthHeader() });
     if (res.ok) {
       return await res.json();
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     // ignore
@@ -723,6 +771,8 @@ export const fetchReportsSummaryApi = async (options?: {
     });
     if (res.ok) {
       return await res.json();
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('Reports summary API fetch failed:', err);
@@ -805,6 +855,8 @@ export const fetchPatientsWithMetaApi = async (
         }
         return { patients: rows, total, page, pageSize, hasMore, truncated, fromServer: true };
       }
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('API fetch failed, reading local cache:', err);
@@ -911,6 +963,8 @@ export const fetchPatientsCountsApi = async (options?: {
         todayConfirmed: data?.todayConfirmed !== undefined ? Number(data.todayConfirmed) : undefined,
         fromServer: true
       };
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('Patient counts API fetch failed, reading local cache:', err);
@@ -975,6 +1029,8 @@ export const searchPatientsLiveApi = async (
       if (Array.isArray(data)) {
         return data;
       }
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err: any) {
     if (err?.name === 'AbortError') {
@@ -1100,6 +1156,8 @@ export const addOrUpdatePatientApi = async (patient: Patient): Promise<{ success
       const savedPatient = data.patient || patient;
       updatePatientLocal(savedPatient);
       return { success: true, patient: savedPatient };
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('Error saving patient to backend:', err);
@@ -1164,6 +1222,7 @@ export const confirmPatientApi = async (patientOrId: string | Patient, isConfirm
       }
       return { patient: data.patient, patients: inMemoryPatients };
     } else {
+      await inspectResponseAuthError(res);
       const errData = await res.json().catch(() => ({ error: res.statusText }));
       throw new Error(errData.error || errData.message || `Server returned error (${res.status}) while confirming appointment`);
     }
@@ -1222,6 +1281,7 @@ export const holdPatientApi = async (patientOrId: string | Patient, isOnHold: bo
       }
       return { patient: data.patient, patients: inMemoryPatients };
     } else {
+      await inspectResponseAuthError(res);
       const errData = await res.json().catch(() => ({ error: res.statusText }));
       throw new Error(errData.error || errData.message || `Server returned error (${res.status}) while updating hold status`);
     }
@@ -1276,6 +1336,8 @@ export const updateDepartmentStatusApi = async (
         updatePatientLocal(data.patient);
       }
       return { patient: data.patient, patients: inMemoryPatients };
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('Backend updateDepartmentStatusApi error:', err);
@@ -1335,6 +1397,7 @@ export const confirmBatchPatientsApi = async (patientsOrIds: (string | Patient)[
       patchPatientsLocal(updatedRows);
       return updatedRows;
     } else {
+      await inspectResponseAuthError(res);
       const errData = await res.json().catch(() => ({ error: res.statusText }));
       throw new Error(errData.error || errData.message || `Server returned error (${res.status}) while confirming batch`);
     }
@@ -1365,6 +1428,8 @@ export const deletePatientsApi = async (ids: string[]): Promise<Patient[]> => {
       const next = getPatientsLocal().filter(p => !deletedSet.has(p.id));
       savePatientsLocal(next);
       return next;
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('Error deleting patients on backend:', err);
@@ -1395,7 +1460,8 @@ export const previewImportPatientsApi = async (
     body: JSON.stringify({ patients: newPatients, dryRun: true })
   });
   if (!res.ok) {
-    const errData = await res.json().catch(() => ({}));
+    const errMsg = await inspectResponseAuthError(res);
+    const errData = errMsg ? { error: errMsg } : await res.json().catch(() => ({}));
     throw new Error(errData.error || `Server database rejected import preview (Status ${res.status})`);
   }
   const data = await res.json();
@@ -1414,7 +1480,7 @@ export const importPatientsFromExcelApi = async (
     return { added: 0, updated: 0, rows: [], list: getPatientsLocal() };
   }
 
-  const chunkSize = 100;
+  const chunkSize = 1000;
   let totalAdded = 0;
   let totalUpdated = 0;
   const allRows: ImportPatientRowOutcome[] = [];
@@ -1429,7 +1495,8 @@ export const importPatientsFromExcelApi = async (
       });
 
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
+        const errMsg = await inspectResponseAuthError(res);
+        const errData = errMsg ? { error: errMsg } : await res.json().catch(() => ({}));
         throw new Error(errData.error || `Server database rejected import batch (Status ${res.status})`);
       }
 
@@ -1462,6 +1529,8 @@ export const fetchQuotationsApi = async (): Promise<InvoiceQuotation[]> => {
       const data = await res.json();
       saveQuotationsLocal(data);
       return data;
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('API fetch quotations failed, fallback to local storage:', err);
@@ -1506,8 +1575,9 @@ export const saveQuotationApi = async (quotation: InvoiceQuotation): Promise<{ q
   });
 
   if (!res.ok) {
-    const errData = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(errData.error || errData.message || `Server returned error (${res.status}) while saving quotation`);
+    const errMsg = await inspectResponseAuthError(res);
+    const errData = errMsg ? { error: errMsg } : await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(errData.error || (errData as any).message || `Server returned error (${res.status}) while saving quotation`);
   }
 
   const data = await res.json();
@@ -1578,6 +1648,8 @@ export const fetchCatalogApi = async (): Promise<CatalogItem[]> => {
         saveCatalogLocal(data);
         return data;
       }
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('Error fetching catalog API:', err);
@@ -1627,6 +1699,8 @@ export const saveCatalogApi = async (catalog: CatalogItem[]): Promise<CatalogIte
         saveCatalogLocal(data.catalog);
         return data.catalog;
       }
+    } else {
+      await inspectResponseAuthError(res);
     }
   } catch (err) {
     console.warn('Error syncing catalog to API:', err);

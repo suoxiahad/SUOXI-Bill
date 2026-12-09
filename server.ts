@@ -13,6 +13,7 @@ import dotenv from 'dotenv';
 import { PDFParse } from 'pdf-parse';
 import compression from 'compression';
 import http from 'http';
+import crypto from 'crypto';
 import { makeUniqueId } from './src/utils/id';
 
 dotenv.config();
@@ -137,7 +138,7 @@ function resolveServerPort(): number {
 }
 
 const PORT = resolveServerPort();
-const JWT_SECRET = process.env.JWT_SECRET || 'suoxi_hospital_secure_jwt_secret_key_2026_default_32char_long';
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
 
 // Interface definitions
 interface UserRecord {
@@ -521,16 +522,16 @@ async function initDatabase() {
       await pool.query(`
         CREATE TABLE IF NOT EXISTS patients (
           id VARCHAR(64) PRIMARY KEY,
-          serialNo VARCHAR(32) DEFAULT '',
-          name VARCHAR(128) NOT NULL,
-          phone VARCHAR(32) NOT NULL,
-          age VARCHAR(16) DEFAULT '',
-          gender VARCHAR(16) DEFAULT 'Other',
+          serialNo VARCHAR(64) DEFAULT '',
+          name VARCHAR(191) NOT NULL,
+          phone VARCHAR(100) NOT NULL,
+          age VARCHAR(32) DEFAULT '',
+          gender VARCHAR(32) DEFAULT 'Other',
           address TEXT,
-          doctorName VARCHAR(128) DEFAULT '',
+          doctorName VARCHAR(255) DEFAULT '',
           appointmentDate VARCHAR(32) DEFAULT '',
           appointmentTime VARCHAR(32) DEFAULT '',
-          department VARCHAR(64) DEFAULT '',
+          department VARCHAR(128) DEFAULT '',
           status VARCHAR(64) DEFAULT 'Pending Counseling',
           notes TEXT,
           remark TEXT,
@@ -590,10 +591,10 @@ async function initDatabase() {
       await pool.query(`
         CREATE TABLE IF NOT EXISTS quotations (
           id VARCHAR(64) PRIMARY KEY,
-          patientName VARCHAR(128),
-          patientPhone VARCHAR(32),
-          patientAge VARCHAR(16),
-          patientGender VARCHAR(16),
+          patientName VARCHAR(191),
+          patientPhone VARCHAR(100),
+          patientAge VARCHAR(32),
+          patientGender VARCHAR(32),
           doctorName VARCHAR(128),
           totalAmount DOUBLE DEFAULT 0,
           discountAmount DOUBLE DEFAULT 0,
@@ -611,10 +612,10 @@ async function initDatabase() {
           id VARCHAR(64) PRIMARY KEY,
           quotationNumber VARCHAR(64) NOT NULL,
           patientId VARCHAR(64) DEFAULT '',
-          patientName VARCHAR(128) DEFAULT '',
-          patientPhone VARCHAR(32) DEFAULT '',
-          patientAge VARCHAR(16) DEFAULT '',
-          patientGender VARCHAR(16) DEFAULT '',
+          patientName VARCHAR(191) DEFAULT '',
+          patientPhone VARCHAR(100) DEFAULT '',
+          patientAge VARCHAR(32) DEFAULT '',
+          patientGender VARCHAR(32) DEFAULT '',
           doctorName VARCHAR(128) DEFAULT '',
           createdDate VARCHAR(64) DEFAULT '',
           createdAt VARCHAR(64) DEFAULT '',
@@ -764,7 +765,25 @@ async function initDatabase() {
         "ALTER TABLE quotations_v2 ADD COLUMN lastModifiedVersion BIGINT DEFAULT 0",
         "ALTER TABLE quotations_v2 ADD INDEX idx_quotations_v2_lmv (lastModifiedVersion)",
         "ALTER TABLE catalog ADD COLUMN lastModifiedVersion BIGINT DEFAULT 0",
-        "ALTER TABLE catalog ADD INDEX idx_catalog_lmv (lastModifiedVersion)"
+        "ALTER TABLE catalog ADD INDEX idx_catalog_lmv (lastModifiedVersion)",
+        "ALTER TABLE patients MODIFY COLUMN serialNo VARCHAR(64) DEFAULT ''",
+        "ALTER TABLE patients MODIFY COLUMN name VARCHAR(191) NOT NULL DEFAULT ''",
+        "ALTER TABLE patients MODIFY COLUMN phone VARCHAR(100) NOT NULL DEFAULT ''",
+        "ALTER TABLE patients MODIFY COLUMN age VARCHAR(32) DEFAULT ''",
+        "ALTER TABLE patients MODIFY COLUMN gender VARCHAR(32) DEFAULT 'Other'",
+        "ALTER TABLE patients MODIFY COLUMN doctorName VARCHAR(255) DEFAULT ''",
+        "ALTER TABLE patients MODIFY COLUMN appointmentDate VARCHAR(32) DEFAULT ''",
+        "ALTER TABLE patients MODIFY COLUMN appointmentTime VARCHAR(32) DEFAULT ''",
+        "ALTER TABLE patients MODIFY COLUMN department VARCHAR(128) DEFAULT ''",
+        "ALTER TABLE patients MODIFY COLUMN status VARCHAR(64) DEFAULT 'Pending Counseling'",
+        "ALTER TABLE quotations MODIFY COLUMN patientName VARCHAR(191) DEFAULT ''",
+        "ALTER TABLE quotations MODIFY COLUMN patientPhone VARCHAR(100) DEFAULT ''",
+        "ALTER TABLE quotations MODIFY COLUMN patientAge VARCHAR(32) DEFAULT ''",
+        "ALTER TABLE quotations MODIFY COLUMN patientGender VARCHAR(32) DEFAULT ''",
+        "ALTER TABLE quotations_v2 MODIFY COLUMN patientName VARCHAR(191) DEFAULT ''",
+        "ALTER TABLE quotations_v2 MODIFY COLUMN patientPhone VARCHAR(100) DEFAULT ''",
+        "ALTER TABLE quotations_v2 MODIFY COLUMN patientAge VARCHAR(32) DEFAULT ''",
+        "ALTER TABLE quotations_v2 MODIFY COLUMN patientGender VARCHAR(32) DEFAULT ''"
       ];
 
       for (const mig of migrations) {
@@ -1469,7 +1488,7 @@ app.post('/api/auth/login', async (req, res) => {
     role: user.role
   };
 
-  const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: '7d' });
+  const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: '30d' });
 
   return res.json({
     message: 'Login successful',
@@ -2782,13 +2801,151 @@ app.get('/api/patients/search', authenticateToken, requireRole('System Admin', '
   res.json(results);
 });
 
+const BN_DIGIT_MAP: Record<string, string> = {
+  '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+  '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
+};
+
+function convertBnToEnDigits(input: any): string {
+  return String(input ?? '').replace(/[০-৯]/g, (ch) => BN_DIGIT_MAP[ch] || ch);
+}
+
+function clampString(val: any, maxLen: number): string {
+  const s = String(val ?? '').trim();
+  return s.length > maxLen ? s.slice(0, maxLen) : s;
+}
+
+function normalizeImportedPhone(rawInput: any): {
+  phone: string;
+  extraNote: string;
+  isStandardMobile: boolean;
+  hadMultipleNumbers: boolean;
+  rawText: string;
+} {
+  const rawText = convertBnToEnDigits(rawInput).replace(/\s+/g, ' ').trim();
+  if (!rawText) {
+    return { phone: '', extraNote: '', isStandardMobile: false, hadMultipleNumbers: false, rawText: '' };
+  }
+
+  const mobileRegex = /(?:\+?880|880|0)?1[3-9](?:[\s\-\.]*\d){8}/g;
+  const matches = rawText.match(mobileRegex) || [];
+  const normalizedNumbers: string[] = [];
+
+  for (const m of matches) {
+    const digits = m.replace(/\D/g, '');
+    let norm = '';
+    if (digits.startsWith('8801') && digits.length >= 13) {
+      norm = '0' + digits.slice(3, 13);
+    } else if (digits.startsWith('1') && digits.length === 10) {
+      norm = '0' + digits;
+    } else if (digits.startsWith('01') && digits.length >= 11) {
+      norm = digits.slice(0, 11);
+    }
+    if (norm.length === 11 && !normalizedNumbers.includes(norm)) {
+      normalizedNumbers.push(norm);
+    }
+  }
+
+  if (normalizedNumbers.length > 0) {
+    const leftoverText = rawText
+      .replace(mobileRegex, ' ')
+      .replace(/^[\s,;:/\|\-\(\)]+|[\s,;:/\|\-\(\)]+$/g, '')
+      .replace(/[\s,;:/\|\-]+/g, ' ')
+      .trim();
+
+    const extraParts: string[] = [];
+    if (normalizedNumbers.length > 1) {
+      extraParts.push(`Alt Phone: ${normalizedNumbers.slice(1).join(', ')}`);
+    }
+    if (leftoverText && !/^(?:phone|mobile|cell|no|num|contact)$/i.test(leftoverText)) {
+      extraParts.push(`Phone Note: ${leftoverText}`);
+    }
+
+    return {
+      phone: normalizedNumbers[0],
+      extraNote: extraParts.join(' | '),
+      isStandardMobile: true,
+      hadMultipleNumbers: normalizedNumbers.length > 1 || Boolean(leftoverText),
+      rawText
+    };
+  }
+
+  const fallbackPhone = rawText.length > 90 ? rawText.slice(0, 90).trim() : rawText;
+  const extraNote = rawText.length > 90 ? `Full Phone Info: ${rawText}` : '';
+  return {
+    phone: fallbackPhone,
+    extraNote,
+    isStandardMobile: false,
+    hadMultipleNumbers: rawText.length > 32,
+    rawText
+  };
+}
+
+function appendUniqueNote(baseNote: string, extraNote: string): string {
+  const base = String(baseNote || '').trim();
+  const extra = String(extraNote || '').trim();
+  if (!extra) return base;
+  if (!base) return extra;
+  if (base.toLowerCase().includes(extra.toLowerCase())) return base;
+  return `${base} | ${extra}`;
+}
+
+function sanitizePatientFieldsForDb(p: any): any {
+  if (!p || typeof p !== 'object') return p;
+  const ageRaw = convertBnToEnDigits(p.age ?? '').trim();
+  const ageMatch = ageRaw.match(/^(\d{1,3})/);
+  const cleanAge = ageMatch ? ageMatch[1] : clampString(ageRaw, 30);
+  const phoneNorm = normalizeImportedPhone(p.phone);
+  const cleanPhone = clampString(phoneNorm.phone || p.phone || '', 95);
+  const mergedNotes = appendUniqueNote(p.notes || '', phoneNorm.extraNote);
+  const mergedRemark = appendUniqueNote(p.remark || '', phoneNorm.extraNote);
+
+  return {
+    ...p,
+    id: clampString(p.id, 64),
+    serialNo: clampString(convertBnToEnDigits(p.serialNo ?? ''), 60),
+    name: clampString(p.name, 190),
+    phone: cleanPhone,
+    age: clampString(cleanAge, 30),
+    gender: clampString(p.gender || 'Other', 30),
+    doctorName: clampString(p.doctorName || 'Dr. S.M. Shahidul Islam PhD', 240),
+    appointmentDate: clampString(p.appointmentDate, 30),
+    appointmentTime: clampString(p.appointmentTime, 30),
+    department: clampString(p.department, 120),
+    status: clampString(p.status || 'Pending Counseling', 60),
+    notes: mergedNotes,
+    remark: mergedRemark,
+    createdAt: clampString(p.createdAt, 60),
+    confirmedAt: clampString(p.confirmedAt, 60),
+    consultationStatus: clampString(p.consultationStatus, 60),
+    profession: clampString(p.profession, 120),
+    preDoctorName: clampString(p.preDoctorName, 120),
+    postDoctorName: clampString(p.postDoctorName, 120),
+    preConsultationAt: clampString(p.preConsultationAt, 60),
+    postConsultationAt: clampString(p.postConsultationAt, 60),
+    postConfirmedAt: clampString(p.postConfirmedAt, 60),
+    heldAt: clampString(p.heldAt, 60),
+    holdReason: clampString(p.holdReason, 250),
+    pathologyStatus: clampString(p.pathologyStatus, 15),
+    pathologyUpdatedAt: clampString(p.pathologyUpdatedAt, 60),
+    pathologyUpdatedBy: clampString(p.pathologyUpdatedBy, 120),
+    organicStatus: clampString(p.organicStatus, 15),
+    organicUpdatedAt: clampString(p.organicUpdatedAt, 60),
+    organicUpdatedBy: clampString(p.organicUpdatedBy, 120),
+    nutritionStatus: clampString(p.nutritionStatus, 15),
+    nutritionUpdatedAt: clampString(p.nutritionUpdatedAt, 60),
+    nutritionUpdatedBy: clampString(p.nutritionUpdatedBy, 120)
+  };
+}
+
 app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call Center', 'Billing Counter', 'Doctor'), async (req, res) => {
   const p = req.body;
   if (!p.name || !p.phone) {
     return res.status(400).json({ error: 'Patient Name and Phone Number are required' });
   }
 
-  const cleanPhone = String(p.phone).trim();
+  const phoneNorm = normalizeImportedPhone(p.phone);
+  const cleanPhone = clampString(phoneNorm.phone || String(p.phone).trim(), 95);
   // ONLY match by id, NEVER overwrite different appointments of the same phone number
   const existingIdx = p.id ? localData.patients.findIndex(x => x.id === p.id) : -1;
 
@@ -2815,7 +2972,7 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
     cleanSerial = String(localData.patients.length + 1);
   }
 
-  const formattedPatient = {
+  const formattedPatient = sanitizePatientFieldsForDb({
     id: existingIdx >= 0 ? localData.patients[existingIdx].id : (p.id || makeUniqueId()),
     serialNo: cleanSerial,
     name: String(p.name).trim(),
@@ -2837,8 +2994,8 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
     postDoctorName: p.postDoctorName !== undefined ? p.postDoctorName : (existingIdx >= 0 ? localData.patients[existingIdx].postDoctorName : ''),
     preConsultationAt: p.preConsultationAt !== undefined ? p.preConsultationAt : (existingIdx >= 0 ? localData.patients[existingIdx].preConsultationAt : ''),
     postConsultationAt: p.postConsultationAt !== undefined ? p.postConsultationAt : (existingIdx >= 0 ? localData.patients[existingIdx].postConsultationAt : ''),
-    notes: p.notes !== undefined ? p.notes : (p.remark !== undefined ? p.remark : (existingIdx >= 0 ? localData.patients[existingIdx].notes : '')),
-    remark: p.remark !== undefined ? p.remark : (p.notes !== undefined ? p.notes : (existingIdx >= 0 ? localData.patients[existingIdx].remark : '')),
+    notes: appendUniqueNote(p.notes !== undefined ? p.notes : (p.remark !== undefined ? p.remark : (existingIdx >= 0 ? localData.patients[existingIdx].notes : '')), phoneNorm.extraNote),
+    remark: appendUniqueNote(p.remark !== undefined ? p.remark : (p.notes !== undefined ? p.notes : (existingIdx >= 0 ? localData.patients[existingIdx].remark : '')), phoneNorm.extraNote),
     consultationComment: p.consultationComment !== undefined ? p.consultationComment : (existingIdx >= 0 ? localData.patients[existingIdx].consultationComment : ''),
     postConsultationConfirmed: p.postConsultationConfirmed !== undefined ? Boolean(p.postConsultationConfirmed) : (existingIdx >= 0 ? Boolean(localData.patients[existingIdx].postConsultationConfirmed) : false),
     postConfirmedAt: p.postConfirmedAt !== undefined ? p.postConfirmedAt : (existingIdx >= 0 ? localData.patients[existingIdx].postConfirmedAt : ''),
@@ -2858,7 +3015,7 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
     nutritionUpdatedAt: p.nutritionUpdatedAt !== undefined ? p.nutritionUpdatedAt : (existingIdx >= 0 ? localData.patients[existingIdx].nutritionUpdatedAt : ''),
     nutritionUpdatedBy: p.nutritionUpdatedBy !== undefined ? p.nutritionUpdatedBy : (existingIdx >= 0 ? localData.patients[existingIdx].nutritionUpdatedBy : ''),
     createdAt: p.createdAt || (existingIdx >= 0 ? localData.patients[existingIdx].createdAt : new Date().toISOString())
-  };
+  });
 
   if (isMySqlActive && mysqlPool) {
     const conn = await mysqlPool.getConnection();
@@ -3930,13 +4087,11 @@ app.post('/api/patients/upload-excel', authenticateToken, requireRole('System Ad
         }
       });
 
+      let phoneExtraNote = '';
       if (phone) {
-        const digits = phone.replace(/\D/g, '');
-        if (digits.length >= 10) {
-          if (digits.startsWith('8801')) phone = '0' + digits.substring(3);
-          else if (digits.startsWith('1') && digits.length === 10) phone = '0' + digits;
-          else if (digits.startsWith('01')) phone = digits.substring(0, 11);
-        }
+        const normRes = normalizeImportedPhone(phone);
+        phone = normRes.phone;
+        phoneExtraNote = normRes.extraNote;
       }
 
       if (name) {
@@ -3961,8 +4116,9 @@ app.post('/api/patients/upload-excel', authenticateToken, requireRole('System Ad
       }
 
       if (age) {
-        const ageMatch = age.match(/(\d{1,3})/);
-        age = ageMatch ? ageMatch[1] : age;
+        const ageEn = convertBnToEnDigits(age);
+        const ageMatch = ageEn.match(/(\d{1,3})/);
+        age = ageMatch ? ageMatch[1] : clampString(ageEn, 30);
       }
 
       // Determine Instant status
@@ -3989,23 +4145,24 @@ app.post('/api/patients/upload-excel', authenticateToken, requireRole('System Ad
       }
 
       if (name || phone) {
-        const finalName = name || (phone ? `Patient ${phone}` : `Patient #${extractedPatients.length + 1}`);
-        const finalPhone = phone || '01700000000';
+        const finalName = clampString(name || (phone ? `Patient ${phone}` : `Patient #${extractedPatients.length + 1}`), 190);
+        const finalPhone = clampString(phone || '01700000000', 95);
+        const finalRemark = appendUniqueNote(remark || 'General Assessment', phoneExtraNote);
 
         let cleanSerial = '';
         if (rawSerial) {
-          const match = rawSerial.match(/\b\d+\b/);
-          if (match) cleanSerial = match[0];
+          const match = convertBnToEnDigits(rawSerial).match(/\b\d+\b/);
+          if (match) cleanSerial = clampString(match[0], 60);
         }
 
         extractedPatients.push({
           serialNo: cleanSerial,
           name: finalName,
-          gender: gender || 'Male',
-          age: age || '',
+          gender: clampString(gender || 'Male', 30),
+          age: clampString(age || '', 30),
           phone: finalPhone,
           address: address || '',
-          remark: remark || 'General Assessment',
+          remark: finalRemark,
           isInstant,
           instantFee,
           isEd
@@ -4041,7 +4198,8 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
     const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
     const values: any[] = [];
 
-    for (const p of chunk) {
+    for (const rawPatient of chunk) {
+      const p = sanitizePatientFieldsForDb(rawPatient);
       values.push(
         p.id,
         p.serialNo || '',
@@ -4118,50 +4276,55 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
       await execTarget.execute(sql, values);
     } catch (batchErr) {
       console.warn(`Batch upsert chunk failed, attempting single-row fallback:`, batchErr);
-      for (const p of chunk) {
-        await execTarget.execute(
-          `INSERT INTO patients (
-            id, serialNo, name, phone, age, gender, address, doctorName, appointmentDate, appointmentTime, department, status, notes, remark, createdAt,
-            isConfirmed, confirmedAt, consultationSerial, consultationStatus, profession, preDoctorName, postDoctorName, preConsultationAt, postConsultationAt,
-            consultationComment, postConsultationConfirmed, postConfirmedAt, isInstant, instantFee, isEd
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE
-            serialNo = VALUES(serialNo),
-            name = VALUES(name),
-            phone = VALUES(phone),
-            age = VALUES(age),
-            gender = VALUES(gender),
-            address = VALUES(address),
-            doctorName = VALUES(doctorName),
-            appointmentDate = VALUES(appointmentDate),
-            appointmentTime = VALUES(appointmentTime),
-            department = VALUES(department),
-            status = IF(patients.isConfirmed = 1 OR patients.status = 'Pre Consultation' OR patients.status = 'Post Consultation', patients.status, VALUES(status)),
-            notes = VALUES(notes),
-            remark = VALUES(remark),
-            isConfirmed = IF(patients.isConfirmed = 1, 1, VALUES(isConfirmed)),
-            confirmedAt = IF(patients.isConfirmed = 1 AND patients.confirmedAt IS NOT NULL AND patients.confirmedAt != '', patients.confirmedAt, VALUES(confirmedAt)),
-            consultationSerial = IF(patients.consultationSerial IS NOT NULL AND patients.consultationSerial > 0, patients.consultationSerial, VALUES(consultationSerial)),
-            consultationStatus = IF(patients.consultationStatus IS NOT NULL AND patients.consultationStatus != '', patients.consultationStatus, VALUES(consultationStatus)),
-            profession = IF(patients.profession IS NOT NULL AND patients.profession != '', patients.profession, VALUES(profession)),
-            preDoctorName = IF(patients.preDoctorName IS NOT NULL AND patients.preDoctorName != '', patients.preDoctorName, VALUES(preDoctorName)),
-            postDoctorName = IF(patients.postDoctorName IS NOT NULL AND patients.postDoctorName != '', patients.postDoctorName, VALUES(postDoctorName)),
-            preConsultationAt = IF(patients.preConsultationAt IS NOT NULL AND patients.preConsultationAt != '', patients.preConsultationAt, VALUES(preConsultationAt)),
-            postConsultationAt = IF(patients.postConsultationAt IS NOT NULL AND patients.postConsultationAt != '', patients.postConsultationAt, VALUES(postConsultationAt)),
-            consultationComment = IF(patients.consultationComment IS NOT NULL AND patients.consultationComment != '', patients.consultationComment, VALUES(consultationComment)),
-            postConsultationConfirmed = IF(patients.postConsultationConfirmed = 1, 1, VALUES(postConsultationConfirmed)),
-            postConfirmedAt = IF(patients.postConfirmedAt IS NOT NULL AND patients.postConfirmedAt != '', patients.postConfirmedAt, VALUES(postConfirmedAt)),
-            isInstant = VALUES(isInstant),
-            instantFee = VALUES(instantFee),
-            isEd = VALUES(isEd)`,
-          [
-            p.id, p.serialNo || '', p.name || '', p.phone || '', p.age || '', p.gender || 'Other', p.address || '', p.doctorName || '', p.appointmentDate || '', p.appointmentTime || '', p.department || '', p.status || '', p.notes || '', p.remark || '', p.createdAt || '',
-            p.isConfirmed ? 1 : 0, p.confirmedAt || '', p.consultationSerial !== null && p.consultationSerial !== undefined ? p.consultationSerial : null, p.consultationStatus || '', p.profession || '', p.preDoctorName || '', p.postDoctorName || '', p.preConsultationAt || '', p.postConsultationAt || '',
-            p.consultationComment || '', p.postConsultationConfirmed ? 1 : 0, p.postConfirmedAt || '',
-            p.isInstant ? 1 : 0, p.instantFee != null ? p.instantFee : (p.isInstant ? 2000 : 0), p.isEd ? 1 : 0
-          ]
-        );
+      for (const rawPatient of chunk) {
+        const p = sanitizePatientFieldsForDb(rawPatient);
+        try {
+          await execTarget.execute(
+            `INSERT INTO patients (
+              id, serialNo, name, phone, age, gender, address, doctorName, appointmentDate, appointmentTime, department, status, notes, remark, createdAt,
+              isConfirmed, confirmedAt, consultationSerial, consultationStatus, profession, preDoctorName, postDoctorName, preConsultationAt, postConsultationAt,
+              consultationComment, postConsultationConfirmed, postConfirmedAt, isInstant, instantFee, isEd
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+              serialNo = VALUES(serialNo),
+              name = VALUES(name),
+              phone = VALUES(phone),
+              age = VALUES(age),
+              gender = VALUES(gender),
+              address = VALUES(address),
+              doctorName = VALUES(doctorName),
+              appointmentDate = VALUES(appointmentDate),
+              appointmentTime = VALUES(appointmentTime),
+              department = VALUES(department),
+              status = IF(patients.isConfirmed = 1 OR patients.status = 'Pre Consultation' OR patients.status = 'Post Consultation', patients.status, VALUES(status)),
+              notes = VALUES(notes),
+              remark = VALUES(remark),
+              isConfirmed = IF(patients.isConfirmed = 1, 1, VALUES(isConfirmed)),
+              confirmedAt = IF(patients.isConfirmed = 1 AND patients.confirmedAt IS NOT NULL AND patients.confirmedAt != '', patients.confirmedAt, VALUES(confirmedAt)),
+              consultationSerial = IF(patients.consultationSerial IS NOT NULL AND patients.consultationSerial > 0, patients.consultationSerial, VALUES(consultationSerial)),
+              consultationStatus = IF(patients.consultationStatus IS NOT NULL AND patients.consultationStatus != '', patients.consultationStatus, VALUES(consultationStatus)),
+              profession = IF(patients.profession IS NOT NULL AND patients.profession != '', patients.profession, VALUES(profession)),
+              preDoctorName = IF(patients.preDoctorName IS NOT NULL AND patients.preDoctorName != '', patients.preDoctorName, VALUES(preDoctorName)),
+              postDoctorName = IF(patients.postDoctorName IS NOT NULL AND patients.postDoctorName != '', patients.postDoctorName, VALUES(postDoctorName)),
+              preConsultationAt = IF(patients.preConsultationAt IS NOT NULL AND patients.preConsultationAt != '', patients.preConsultationAt, VALUES(preConsultationAt)),
+              postConsultationAt = IF(patients.postConsultationAt IS NOT NULL AND patients.postConsultationAt != '', patients.postConsultationAt, VALUES(postConsultationAt)),
+              consultationComment = IF(patients.consultationComment IS NOT NULL AND patients.consultationComment != '', patients.consultationComment, VALUES(consultationComment)),
+              postConsultationConfirmed = IF(patients.postConsultationConfirmed = 1, 1, VALUES(postConsultationConfirmed)),
+              postConfirmedAt = IF(patients.postConfirmedAt IS NOT NULL AND patients.postConfirmedAt != '', patients.postConfirmedAt, VALUES(postConfirmedAt)),
+              isInstant = VALUES(isInstant),
+              instantFee = VALUES(instantFee),
+              isEd = VALUES(isEd)`,
+            [
+              p.id, p.serialNo || '', p.name || '', p.phone || '', p.age || '', p.gender || 'Other', p.address || '', p.doctorName || '', p.appointmentDate || '', p.appointmentTime || '', p.department || '', p.status || '', p.notes || '', p.remark || '', p.createdAt || '',
+              p.isConfirmed ? 1 : 0, p.confirmedAt || '', p.consultationSerial !== null && p.consultationSerial !== undefined ? p.consultationSerial : null, p.consultationStatus || '', p.profession || '', p.preDoctorName || '', p.postDoctorName || '', p.preConsultationAt || '', p.postConsultationAt || '',
+              p.consultationComment || '', p.postConsultationConfirmed ? 1 : 0, p.postConfirmedAt || '',
+              p.isInstant ? 1 : 0, p.instantFee != null ? p.instantFee : (p.isInstant ? 2000 : 0), p.isEd ? 1 : 0
+            ]
+          );
+        } catch (rowErr: any) {
+          throw new Error(`Row "${p.name || 'Unknown'}" (SL: ${p.serialNo || '-'}, Phone: ${p.phone || '-'}): ${rowErr?.message || 'Database insert error'}`);
+        }
       }
     }
   }
@@ -4262,16 +4425,16 @@ app.post('/api/patients/import', authenticateToken, requireRole('System Admin', 
     const p = patients[idx];
     if (!p || (!p.name && !p.phone)) continue;
 
-    const rawPhone = p.phone ? String(p.phone).trim() : '';
-    const cleanPhone = rawPhone || `01700${Math.floor(100000 + Math.random() * 900000)}`;
-    const cleanName = p.name ? String(p.name).trim() : `Patient ${cleanPhone}`;
-    const apptDate = p.appointmentDate || todayStr;
+    const phoneNorm = normalizeImportedPhone(p.phone);
+    const cleanPhone = clampString(phoneNorm.phone || `01700${Math.floor(100000 + Math.random() * 900000)}`, 95);
+    const cleanName = clampString(p.name ? String(p.name).trim() : `Patient ${cleanPhone}`, 190);
+    const apptDate = clampString(p.appointmentDate || todayStr, 30);
 
     let suppliedSerial = '';
     if (p.serialNo !== undefined && p.serialNo !== null && String(p.serialNo).trim() !== '') {
       const enSerial = convertBnToEn(String(p.serialNo));
       const match = enSerial.match(/\b\d+\b/);
-      if (match) suppliedSerial = match[0];
+      if (match) suppliedSerial = clampString(match[0], 60);
     }
 
     const payloadIdStr = p.id ? String(p.id).trim() : '';
@@ -4301,7 +4464,10 @@ app.post('/api/patients/import', authenticateToken, requireRole('System Admin', 
       ? existingPatient.id
       : (suppliedSerial && payloadIdStr ? payloadIdStr : makeUniqueId());
 
-    const formattedPatient = {
+    const baseNotes = p.notes || p.remark || (existingPatient?.notes || '');
+    const baseRemark = p.remark || p.notes || (existingPatient?.remark || '');
+
+    const formattedPatient = sanitizePatientFieldsForDb({
       id: uniqueId,
       serialNo: cleanSerial,
       name: cleanName,
@@ -4318,13 +4484,13 @@ app.post('/api/patients/import', authenticateToken, requireRole('System Admin', 
       confirmedAt: existingPatient ? existingPatient.confirmedAt : '',
       consultationSerial: existingPatient ? existingPatient.consultationSerial : null,
       consultationStatus: existingPatient ? existingPatient.consultationStatus : '',
-      notes: p.notes || p.remark || (existingPatient?.notes || ''),
-      remark: p.remark || p.notes || (existingPatient?.remark || ''),
+      notes: appendUniqueNote(baseNotes, phoneNorm.extraNote),
+      remark: appendUniqueNote(baseRemark, phoneNorm.extraNote),
       isInstant: p.isInstant !== undefined ? Boolean(p.isInstant) : Boolean(existingPatient?.isInstant),
       instantFee: p.instantFee !== undefined ? Number(p.instantFee) : (existingPatient?.instantFee || 0),
       isEd: p.isEd !== undefined ? Boolean(p.isEd) : Boolean(existingPatient?.isEd),
       createdAt: existingPatient?.createdAt || p.createdAt || new Date().toISOString()
-    };
+    });
 
     allFormattedForDb.push(formattedPatient);
     existingById.set(String(uniqueId).trim(), formattedPatient);

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { User } from '../types';
 import { setActiveUser } from '../utils/storage';
 import { Lock, UserCheck, AlertCircle, X } from 'lucide-react';
@@ -6,15 +6,22 @@ import { Lock, UserCheck, AlertCircle, X } from 'lucide-react';
 interface LoginModalProps {
   isOpen: boolean;
   canClose?: boolean;
+  sessionNotice?: string | null;
   onClose: () => void;
   onLoginSuccess: (user: User) => void;
 }
 
-export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, canClose = true, onClose, onLoginSuccess }) => {
+export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, canClose = true, sessionNotice = null, onClose, onLoginSuccess }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setError('');
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -82,6 +89,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, canClose = true,
 
         {/* Body */}
         <div className="p-6 space-y-5">
+          {sessionNotice && !error && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{sessionNotice}</span>
+            </div>
+          )}
+
           {error && (
             <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-700 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />

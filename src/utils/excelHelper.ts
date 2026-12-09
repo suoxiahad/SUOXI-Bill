@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { getActiveUser } from './storage';
+import { getActiveUser, notifyAuthExpiredIfNeeded } from './storage';
 
 export interface ParsedExcelPatient {
   serialNo?: string;
@@ -7,6 +7,8 @@ export interface ParsedExcelPatient {
   gender: string;
   age: string;
   phone: string;
+  phoneNote?: string;
+  isUnusualPhone?: boolean;
   address?: string;
   remark: string;
   notes?: string;
@@ -15,6 +17,75 @@ export interface ParsedExcelPatient {
   isInstant?: boolean;
   instantFee?: number;
   isEd?: boolean;
+}
+
+const BN_TO_EN_DIGITS: Record<string, string> = {
+  '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+  '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
+};
+
+function convertBnDigits(val: any): string {
+  return String(val ?? '').replace(/[০-৯]/g, (ch) => BN_TO_EN_DIGITS[ch] || ch);
+}
+
+export function normalizeExcelPhoneCell(rawInput: any): {
+  phone: string;
+  extraNote: string;
+  isUnusualPhone: boolean;
+} {
+  const rawText = convertBnDigits(rawInput).replace(/\s+/g, ' ').trim();
+  if (!rawText) {
+    return { phone: '', extraNote: '', isUnusualPhone: false };
+  }
+
+  const mobileRegex = /(?:\+?880|880|0)?1[3-9](?:[\s\-\.]*\d){8}/g;
+  const matches = rawText.match(mobileRegex) || [];
+  const normalizedNumbers: string[] = [];
+
+  for (const m of matches) {
+    const digits = m.replace(/\D/g, '');
+    let norm = '';
+    if (digits.startsWith('8801') && digits.length >= 13) {
+      norm = '0' + digits.slice(3, 13);
+    } else if (digits.startsWith('1') && digits.length === 10) {
+      norm = '0' + digits;
+    } else if (digits.startsWith('01') && digits.length >= 11) {
+      norm = digits.slice(0, 11);
+    }
+    if (norm.length === 11 && !normalizedNumbers.includes(norm)) {
+      normalizedNumbers.push(norm);
+    }
+  }
+
+  if (normalizedNumbers.length > 0) {
+    const leftoverText = rawText
+      .replace(mobileRegex, ' ')
+      .replace(/^[\s,;:/\|\-\(\)]+|[\s,;:/\|\-\(\)]+$/g, '')
+      .replace(/[\s,;:/\|\-]+/g, ' ')
+      .trim();
+
+    const extraParts: string[] = [];
+    if (normalizedNumbers.length > 1) {
+      extraParts.push(`Alt Phone: ${normalizedNumbers.slice(1).join(', ')}`);
+    }
+    if (leftoverText && !/^(?:phone|mobile|cell|no|num|contact)$/i.test(leftoverText)) {
+      extraParts.push(`Phone Note: ${leftoverText}`);
+    }
+
+    return {
+      phone: normalizedNumbers[0],
+      extraNote: extraParts.join(' | '),
+      isUnusualPhone: normalizedNumbers.length > 1 || Boolean(leftoverText)
+    };
+  }
+
+  const fallbackPhone = rawText.length > 90 ? rawText.slice(0, 90).trim() : rawText;
+  const extraNote = rawText.length > 90 ? `Full Phone Info: ${rawText}` : '';
+  return {
+    phone: fallbackPhone,
+    extraNote,
+    isUnusualPhone: true
+  };
 }
 
 export interface ParseExcelResult {
@@ -95,7 +166,7 @@ export function parseExcelMatrixData(matrix: any[][]): ParsedExcelPatient[] {
       if (/(age|yrs|years|y\.o|বয়স|বযস)/i.test(str)) score += 1;
       if (/(gender|sex|লিঙ্গ|জেন্ডার)/i.test(str)) score += 1;
       if (/(disease|remark|remarks|condition|problem|note|notes|symptom|illness|complain|রোগের\s*নাম|রোগ|সমস্যা|মন্তব্য|অভিযোগ)/i.test(str)) score += 2;
-      if (/(address|location|thana|district|city|addr|ঠিকানা|বাসা|এলাকা|লোケーション|জেলা|থানা)/i.test(str)) score += 2;
+      if (/(address|location|thana|district|city|addr|ঠিকানা|বাসা|এলাকা|লোকেশন|জেলা|থানা)/i.test(str)) score += 2;
       if (/(instant|ইন্সট্যান্ট|visit\s*fee|ভিজিট\s*ফি|fee|2000)/i.test(str)) score += 2;
       if (/(\bed\b|^ed$|ed\s*patient|erectile|ইরেক্টাইল|ইডি)/i.test(str)) score += 2;
     });
@@ -249,14 +320,14 @@ export function parseExcelMatrixData(matrix: any[][]): ParsedExcelPatient[] {
       }
     });
 
-    // Clean and normalize extracted phone number
+    // Clean and normalize extracted phone number safely (primary 11-digit BD mobile -> phone, extra numbers/notes -> remark)
+    let phoneExtraNote = '';
+    let isUnusualPhone = false;
     if (phone) {
-      const digits = phone.replace(/\D/g, '');
-      if (digits.length >= 10) {
-        if (digits.startsWith('8801')) phone = '0' + digits.substring(3);
-        else if (digits.startsWith('1') && digits.length === 10) phone = '0' + digits;
-        else if (digits.startsWith('01')) phone = digits.substring(0, 11);
-      }
+      const normPhone = normalizeExcelPhoneCell(phone);
+      phone = normPhone.phone;
+      phoneExtraNote = normPhone.extraNote;
+      isUnusualPhone = normPhone.isUnusualPhone;
     }
 
     // Clean patient name
@@ -284,8 +355,9 @@ export function parseExcelMatrixData(matrix: any[][]): ParsedExcelPatient[] {
 
     // Normalize age
     if (age) {
-      const aMatch = age.match(/(\d{1,3})/);
-      age = aMatch ? aMatch[1] : age;
+      const ageEn = convertBnDigits(age);
+      const aMatch = ageEn.match(/(\d{1,3})/);
+      age = aMatch ? aMatch[1] : ageEn.slice(0, 30);
     }
 
     // Determine Instant status (Instant visit fee 2000, regular appointment free -)
@@ -312,28 +384,30 @@ export function parseExcelMatrixData(matrix: any[][]): ParsedExcelPatient[] {
     }
 
     if (name || phone) {
-      const finalName = name || (phone ? `Patient ${phone}` : `Patient #${extracted.length + 1}`);
-      const finalPhone = phone || '01700000000';
+      const finalName = (name || (phone ? `Patient ${phone}` : `Patient #${extracted.length + 1}`)).slice(0, 190);
+      const finalPhone = (phone || '01700000000').slice(0, 95);
+      const baseRemark = remark || 'General Assessment';
+      const finalRemark = phoneExtraNote
+        ? (baseRemark.toLowerCase().includes(phoneExtraNote.toLowerCase()) ? baseRemark : `${baseRemark} | ${phoneExtraNote}`)
+        : baseRemark;
 
       let cleanSerial = '';
       if (rawSerial) {
-        const bnToEnMap: Record<string, string> = {
-          '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
-          '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
-        };
-        const enSerial = String(rawSerial).replace(/[০-৯]/g, (char) => bnToEnMap[char] || char);
+        const enSerial = convertBnDigits(rawSerial);
         const match = enSerial.match(/\b\d+\b/);
-        if (match) cleanSerial = match[0];
+        if (match) cleanSerial = match[0].slice(0, 60);
       }
 
       extracted.push({
         serialNo: cleanSerial,
         name: finalName,
-        gender: gender || 'Male',
-        age: age || '',
+        gender: (gender || 'Male').slice(0, 30),
+        age: (age || '').slice(0, 30),
         phone: finalPhone,
+        phoneNote: phoneExtraNote || undefined,
+        isUnusualPhone: isUnusualPhone || !phone,
         address: address || '',
-        remark: remark || 'General Assessment',
+        remark: finalRemark,
         doctorName: doctorName || 'Dr. S.M. Shahidul Islam PhD',
         appointmentDate: appointmentDate || new Date().toISOString().split('T')[0],
         isInstant,
@@ -383,6 +457,8 @@ async function parseExcelViaBackend(file: File): Promise<ParseExcelResult> {
         totalFound: result.patients.length,
       };
     }
+
+    notifyAuthExpiredIfNeeded(response.status, result?.error);
 
     return {
       success: false,

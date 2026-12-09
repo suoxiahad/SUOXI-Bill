@@ -41,7 +41,8 @@ import {
   getStoredDataVersion,
   setStoredDataVersion,
   invalidateLocalCaches,
-  hydrateStorageFromIndexedDb
+  hydrateStorageFromIndexedDb,
+  AUTH_EXPIRED_EVENT
 } from './utils/storage';
 import { makeUniqueId } from './utils/id';
 import { matchPatient, matchSearchQuery } from './utils/searchHelper';
@@ -114,6 +115,7 @@ export default function App() {
   
   const [currentUser, setCurrentUser] = useState<User | null>(() => getActiveUser());
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [authSessionNotice, setAuthSessionNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(() => !getActiveUser());
 
   // Instant 0ms cache loading on initial mount/reload:
@@ -511,6 +513,10 @@ export default function App() {
           setPatientsTotal(fallbackPatients.length);
         }
       }
+      if (!getActiveUser()) {
+        setCurrentUser(null);
+        setIsLoginModalOpen(true);
+      }
     } else {
       setCurrentUser(null);
       setIsLoginModalOpen(true);
@@ -522,6 +528,22 @@ export default function App() {
   useEffect(() => {
     initializeAppData();
   }, [initializeAppData]);
+
+  useEffect(() => {
+    const handleAuthExpired = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string }>).detail;
+      setActiveUser(null);
+      setCurrentUser(null);
+      setPrintQuotation(null);
+      setPrintReturnTab(null);
+      setAuthSessionNotice(
+        detail?.message || 'Your session expired or became invalid. Please sign in again to continue.'
+      );
+      setIsLoginModalOpen(true);
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+  }, []);
 
   // Periodic background sync so doctor & billing counter always have the latest appointments, quotations, and catalog rates without manual cache clearing
   useEffect(() => {
@@ -685,6 +707,7 @@ export default function App() {
 
   // Set initial default tab on login while honoring an explicitly opened permitted slug
   const handleLoginSuccess = async (user: User) => {
+    setAuthSessionNotice(null);
     setCurrentUser(user);
     setIsLoginModalOpen(false);
     const urlTab = typeof window !== 'undefined' ? SLUG_TO_TAB[normalizePath(window.location.pathname)] : undefined;
@@ -696,6 +719,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    setAuthSessionNotice(null);
     setActiveUser(null);
     setCurrentUser(null);
     setPrintQuotation(null);
@@ -1101,6 +1125,7 @@ export default function App() {
       <LoginModal
         isOpen={isLoginModalOpen}
         canClose={currentUser !== null}
+        sessionNotice={authSessionNotice}
         onClose={() => setIsLoginModalOpen(false)}
         onLoginSuccess={handleLoginSuccess}
       />
