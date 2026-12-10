@@ -17,7 +17,8 @@ import {
   FlaskConical,
   Leaf,
   Apple,
-  BarChart3
+  BarChart3,
+  ClipboardList
 } from 'lucide-react';
 import { getUsersLocal, fetchUsersApi, saveUserApi, deleteUserApi, clearDemoDataApi, changePasswordApi } from '../utils/storage';
 
@@ -188,6 +189,13 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
       return (
         <span className="bg-amber-100 text-amber-800 text-xs px-2.5 py-1 rounded-full font-semibold flex items-center gap-1 w-fit">
           <PhoneCall className="w-3.5 h-3.5 text-amber-600" /> Call Center
+        </span>
+      );
+    }
+    if (uRole === 'Help Desk') {
+      return (
+        <span className="bg-sky-100 text-sky-800 text-xs px-2.5 py-1 rounded-full font-semibold flex items-center gap-1 w-fit">
+          <ClipboardList className="w-3.5 h-3.5 text-sky-600" /> Help Desk
         </span>
       );
     }
@@ -483,8 +491,9 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none font-semibold text-slate-800"
                   >
                     <option value="Doctor">Doctor (Consultation, Quotation & History)</option>
-                    <option value="Call Center">Call Center (Appointments Import)</option>
-                    <option value="Billing Counter">Billing Counter (Quotation History)</option>
+                    <option value="Help Desk">Help Desk (Appointments Import & User Account)</option>
+                    <option value="Call Center">Call Center (CRM & User Account)</option>
+                    <option value="Billing Counter">Billing Counter (Consultation View & Quotation History)</option>
                     <option value="Pathology">Pathology (Pathology Dept. Clearance)</option>
                     <option value="Organic">Organic (Organic Products Clearance)</option>
                     <option value="Nutrition">Nutrition (Nutrition Advice Clearance)</option>
@@ -500,12 +509,16 @@ export const UserManagement: React.FC<UserManagementProps> = ({ currentUser }) =
                   </span>
                   <div className="space-y-1 text-[11px] text-slate-600">
                     <div className="flex items-center gap-1.5">
-                      <span className={`w-2 h-2 rounded-full ${role === 'System Admin' || role === 'Call Center' ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
-                      <span>Appointments Import ({role === 'System Admin' || role === 'Call Center' ? 'Granted' : 'Denied'})</span>
+                      <span className={`w-2 h-2 rounded-full ${role === 'System Admin' || role === 'Help Desk' ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
+                      <span>Appointments Import ({role === 'System Admin' || role === 'Help Desk' ? 'Granted' : 'Denied'})</span>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <span className={`w-2 h-2 rounded-full ${role === 'System Admin' || role === 'Doctor' ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
-                      <span>Consultation ({role === 'System Admin' || role === 'Doctor' ? 'Granted' : 'Denied'})</span>
+                      <span className={`w-2 h-2 rounded-full ${role === 'System Admin' || role === 'Call Center' ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
+                      <span>CRM ({role === 'System Admin' || role === 'Call Center' ? 'Granted' : 'Denied'})</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className={`w-2 h-2 rounded-full ${role === 'System Admin' || role === 'Doctor' || role === 'Billing Counter' ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
+                      <span>Consultation ({role === 'System Admin' || role === 'Doctor' ? 'Granted' : (role === 'Billing Counter' ? 'View Only' : 'Denied')})</span>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span className={`w-2 h-2 rounded-full ${role === 'System Admin' || role === 'Doctor' ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>

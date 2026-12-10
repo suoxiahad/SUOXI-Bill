@@ -1,7 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { 
   FileSpreadsheet, 
-  UserPlus, 
   FileText, 
   History, 
   Settings, 
@@ -18,15 +17,15 @@ import {
   FlaskConical,
   Leaf,
   Apple,
-  BarChart3
+  BarChart3,
+  ClipboardList
 } from 'lucide-react';
 import { User } from '../types';
 import { SuoxiLogo } from './SuoxiLogo';
 
 interface NavbarProps {
-  activeTab: 'appointments' | 'consultation' | 'quotation' | 'history' | 'catalog' | 'users' | 'departments' | 'reports';
-  setActiveTab: (tab: 'appointments' | 'consultation' | 'quotation' | 'history' | 'catalog' | 'users' | 'departments' | 'reports') => void;
-  onOpenAddPatient: () => void;
+  activeTab: 'appointments' | 'crm' | 'consultation' | 'quotation' | 'history' | 'catalog' | 'users' | 'departments' | 'reports';
+  setActiveTab: (tab: 'appointments' | 'crm' | 'consultation' | 'quotation' | 'history' | 'catalog' | 'users' | 'departments' | 'reports') => void;
   onSearchPhone: (phone: string) => void;
   patientCount: number;
   quotationCount: number;
@@ -40,7 +39,6 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   setActiveTab,
-  onOpenAddPatient,
   onSearchPhone,
   patientCount,
   quotationCount,
@@ -70,15 +68,15 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const userRole = currentUser?.role;
 
-  const canAccessAppointments = userRole === 'System Admin' || userRole === 'Call Center';
-  const canAccessConsultation = userRole === 'System Admin' || userRole === 'Doctor' || userRole === 'Billing Counter' || userRole === 'Call Center';
+  const canAccessAppointments = userRole === 'System Admin' || userRole === 'Help Desk';
+  const canAccessCrm = userRole === 'System Admin' || userRole === 'Call Center';
+  const canAccessConsultation = userRole === 'System Admin' || userRole === 'Doctor' || userRole === 'Billing Counter';
   const canAccessQuotation = userRole === 'System Admin' || userRole === 'Doctor';
   const canAccessHistory = userRole === 'System Admin' || userRole === 'Doctor' || userRole === 'Billing Counter';
   const canAccessCatalog = userRole === 'System Admin';
   const canAccessDeptClearance = userRole === 'System Admin' || userRole === 'Pathology' || userRole === 'Organic' || userRole === 'Nutrition';
   const canAccessReports = userRole === 'System Admin' || userRole === 'SSD';
   const canAccessUsers = !!currentUser;
-  const canCreateNewPatient = userRole === 'System Admin' || userRole === 'Call Center';
 
   const getRoleBadge = () => {
     if (!currentUser) {
@@ -99,6 +97,13 @@ export const Navbar: React.FC<NavbarProps> = ({
       return (
         <span className="bg-amber-500/20 text-amber-200 border border-amber-400/30 px-2 py-0.5 rounded-full text-[11px] font-semibold flex items-center gap-1">
           <PhoneCall className="w-3 h-3 text-amber-300" /> Call Center
+        </span>
+      );
+    }
+    if (userRole === 'Help Desk') {
+      return (
+        <span className="bg-sky-500/20 text-sky-200 border border-sky-400/30 px-2 py-0.5 rounded-full text-[11px] font-semibold flex items-center gap-1">
+          <ClipboardList className="w-3 h-3 text-sky-300" /> Help Desk
         </span>
       );
     }
@@ -151,7 +156,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex flex-col md:flex-row items-center justify-between gap-4">
           
           {/* Logo & Brand */}
-          <div className="flex items-center gap-3 cursor-pointer" onClick={() => setActiveTab(userRole === 'SSD' ? 'reports' : (canAccessConsultation ? 'consultation' : (canAccessAppointments ? 'appointments' : (canAccessQuotation ? 'quotation' : 'history'))))}>
+          <div className="flex items-center gap-3 cursor-pointer" onClick={() => setActiveTab(userRole === 'SSD' ? 'reports' : (canAccessConsultation ? 'consultation' : (canAccessAppointments ? 'appointments' : (canAccessCrm ? 'crm' : (canAccessQuotation ? 'quotation' : 'history')))))}>
             <div className="bg-white/95 p-1.5 rounded-xl shadow border border-slate-700/50 flex items-center justify-center">
               <SuoxiLogo size="sm" />
             </div>
@@ -198,17 +203,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </button>
               )}
             </div>
-
-            {/* Patient Entry Button */}
-            {canCreateNewPatient && (
-              <button
-                onClick={onOpenAddPatient}
-                className="flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs sm:text-sm px-3.5 py-2 rounded-xl shadow-lg transition-all active:scale-95 cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>New Patient</span>
-              </button>
-            )}
           </div>
 
         </div>
@@ -229,6 +223,20 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <FileSpreadsheet className="w-4 h-4" />
               <span>Appointments Import</span>
+            </button>
+          )}
+
+          {canAccessCrm && (
+            <button
+              onClick={() => setActiveTab('crm')}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                activeTab === 'crm'
+                  ? 'bg-emerald-500 text-slate-950 font-bold shadow'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <PhoneCall className="w-4 h-4" />
+              <span>CRM</span>
             </button>
           )}
 

@@ -52,6 +52,8 @@ export function matchPatient(
     doctorName?: string;
     department?: string;
     address?: string;
+    hnNumber?: string;
+    bookingMethod?: string;
   }
 ): boolean {
   if (!query || !query.trim()) return true;
@@ -145,6 +147,14 @@ export function matchPatient(
     const normAddr = normalizeSearchText(patient.address);
     if (normAddr.includes(normalizedQuery)) return true;
     if (queryDigits.length >= 3 && normalizePhoneDigits(patient.address).includes(queryDigits)) return true;
+  }
+  if (patient.hnNumber) {
+    const normHn = normalizeSearchText(patient.hnNumber);
+    if (normHn.includes(normalizedQuery) || String(patient.hnNumber).toLowerCase().includes(rawQuery)) return true;
+    if (queryDigits.length >= 2 && normalizePhoneDigits(patient.hnNumber).includes(queryDigits)) return true;
+  }
+  if (patient.bookingMethod) {
+    if (normalizeSearchText(patient.bookingMethod).includes(normalizedQuery)) return true;
   }
 
   return false;

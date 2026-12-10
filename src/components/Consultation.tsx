@@ -77,7 +77,7 @@ export const Consultation: React.FC<ConsultationProps> = ({
   initialSubTab,
   onSubTabChange
 }) => {
-  const isReadOnlyConsultation = currentUser?.role === 'Billing Counter' || currentUser?.role === 'Call Center';
+  const isReadOnlyConsultation = currentUser?.role === 'Billing Counter';
   const activeProfessions = professions && professions.length > 0 ? professions : getProfessionsLocal();
   const activeComments = comments && comments.length > 0 ? comments : getConsultationCommentsLocal();
 
@@ -289,7 +289,10 @@ export const Consultation: React.FC<ConsultationProps> = ({
           p.preDoctorName?.toLowerCase().includes(query) ||
           p.postDoctorName?.toLowerCase().includes(query) ||
           p.doctorName?.toLowerCase().includes(query) ||
-          p.department?.toLowerCase().includes(query)
+          p.department?.toLowerCase().includes(query) ||
+          p.hnNumber?.toLowerCase().includes(query) ||
+          p.bookingMethod?.toLowerCase().includes(query) ||
+          p.patientFollowUp?.toLowerCase().includes(query)
         );
       });
     }
@@ -943,7 +946,7 @@ export const Consultation: React.FC<ConsultationProps> = ({
             <div className="relative flex-1 sm:w-64">
               <input
                 type="text"
-                placeholder="Search name, phone, comment..."
+                placeholder="Search name, phone, HN, comment..."
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
                 className="w-full pl-9 pr-3.5 py-2 text-sm text-slate-900 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white font-normal"
@@ -1038,8 +1041,27 @@ export const Consultation: React.FC<ConsultationProps> = ({
                             #{p.consultationSerial || itemDisplayIndex}
                           </span>
                         </td>
-                        <td className="px-3 py-2.5 font-normal text-slate-800 text-sm min-w-[125px] max-w-[170px]">
-                          {renderPatientName(p.name)}
+                        <td className="px-3 py-2.5 font-normal text-slate-800 text-sm min-w-[125px] max-w-[195px]">
+                          <div className="flex flex-col gap-0.5">
+                            {renderPatientName(p.name)}
+                            {(p.hnNumber || p.bookingMethod || p.patientFollowUp) && (
+                              <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 leading-tight">
+                                {p.hnNumber && (
+                                  <span className="px-1.5 py-0.5 bg-slate-100 text-slate-700 border border-slate-200 rounded text-[10px] font-semibold">
+                                    HN: {p.hnNumber}
+                                  </span>
+                                )}
+                                {p.bookingMethod && (
+                                  <span className="text-sky-700 font-medium">{p.bookingMethod}</span>
+                                )}
+                                {p.patientFollowUp && (
+                                  <span className="text-amber-700 font-medium">
+                                    {p.bookingMethod ? '• ' : ''}{p.patientFollowUp}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5 text-slate-800 whitespace-nowrap text-sm font-normal">
                           <div className="flex items-center gap-1.5 flex-wrap">

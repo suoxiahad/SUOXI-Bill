@@ -813,6 +813,11 @@ export interface PatientQueryFilterOptions {
   consultationStage?: 'pre' | 'post' | '';
   deptStatus?: string;
   comment?: string;
+  tabScope?: 'appointments' | 'crm' | 'consultation' | 'departments' | '';
+  bookingMethod?: string;
+  patientFollowUp?: string;
+  softwareEntry?: string;
+  entryBy?: string;
   q?: string;
   saveLocal?: boolean;
 }
@@ -836,6 +841,11 @@ export const fetchPatientsWithMetaApi = async (
       if (options.consultationStage) params.set('consultationStage', options.consultationStage);
       if (options.deptStatus && options.deptStatus !== 'all') params.set('deptStatus', options.deptStatus);
       if (options.comment && options.comment !== 'all') params.set('comment', options.comment);
+      if (options.tabScope) params.set('tabScope', options.tabScope);
+      if (options.bookingMethod && options.bookingMethod !== 'all') params.set('bookingMethod', options.bookingMethod);
+      if (options.patientFollowUp && options.patientFollowUp !== 'all') params.set('patientFollowUp', options.patientFollowUp);
+      if (options.softwareEntry && options.softwareEntry !== 'all') params.set('softwareEntry', options.softwareEntry);
+      if (options.entryBy && options.entryBy !== 'all') params.set('entryBy', options.entryBy);
       if (options.q && options.q.trim()) params.set('q', options.q.trim());
       const qs = params.toString();
       if (qs) url += `?${qs}`;
@@ -906,6 +916,33 @@ export const fetchPatientsWithMetaApi = async (
       localList = localList.filter(p => p.nutritionStatus !== 'Yes');
     }
   }
+  if (options?.tabScope === 'crm') {
+    localList = localList.filter(p => p.entrySource === 'crm');
+  } else if (options?.tabScope === 'appointments') {
+    localList = localList.filter(
+      p => p.entrySource !== 'crm' || String(p.patientFollowUp || '').trim().toLowerCase() === 'will come' || Boolean(p.isConfirmed) || Boolean(p.isOnHold)
+    );
+  }
+  if (options?.bookingMethod && options.bookingMethod !== 'all') {
+    localList = localList.filter(p => (p.bookingMethod || '') === options.bookingMethod);
+  }
+  if (options?.patientFollowUp && options.patientFollowUp !== 'all') {
+    if (options.patientFollowUp === '__empty__') {
+      localList = localList.filter(p => !String(p.patientFollowUp || '').trim());
+    } else {
+      localList = localList.filter(p => (p.patientFollowUp || '') === options.patientFollowUp);
+    }
+  }
+  if (options?.softwareEntry && options.softwareEntry !== 'all') {
+    if (options.softwareEntry === '__empty__') {
+      localList = localList.filter(p => !String(p.softwareEntry || '').trim());
+    } else {
+      localList = localList.filter(p => (p.softwareEntry || '') === options.softwareEntry);
+    }
+  }
+  if (options?.entryBy && options.entryBy !== 'all') {
+    localList = localList.filter(p => (p.createdByName || '') === options.entryBy);
+  }
   if (options?.q && options.q.trim()) {
     const qLower = options.q.trim().toLowerCase();
     localList = localList.filter(p =>
@@ -916,7 +953,11 @@ export const fetchPatientsWithMetaApi = async (
       p.profession?.toLowerCase().includes(qLower) ||
       p.consultationComment?.toLowerCase().includes(qLower) ||
       p.remark?.toLowerCase().includes(qLower) ||
-      p.notes?.toLowerCase().includes(qLower)
+      p.notes?.toLowerCase().includes(qLower) ||
+      p.hnNumber?.toLowerCase().includes(qLower) ||
+      p.bookingMethod?.toLowerCase().includes(qLower) ||
+      p.patientFollowUp?.toLowerCase().includes(qLower) ||
+      p.createdByName?.toLowerCase().includes(qLower)
     );
   }
 
@@ -936,6 +977,7 @@ export const fetchPatientsCountsApi = async (options?: {
   date?: string;
   dateFrom?: string;
   dateTo?: string;
+  tabScope?: 'appointments' | 'crm' | 'consultation' | 'departments' | '';
   q?: string;
   comment?: string;
 }): Promise<PatientCountsResponse> => {
@@ -946,6 +988,7 @@ export const fetchPatientsCountsApi = async (options?: {
       if (options.date) params.set('date', options.date);
       if (options.dateFrom) params.set('dateFrom', options.dateFrom);
       if (options.dateTo) params.set('dateTo', options.dateTo);
+      if (options.tabScope) params.set('tabScope', options.tabScope);
       if (options.comment && options.comment !== 'all') params.set('comment', options.comment);
       if (options.q && options.q.trim()) params.set('q', options.q.trim());
       const qs = params.toString();
@@ -974,6 +1017,13 @@ export const fetchPatientsCountsApi = async (options?: {
   let localList = getPatientsLocal();
   if (options?.date && options.date !== 'all') {
     localList = localList.filter(p => p.appointmentDate === options.date);
+  }
+  if (options?.tabScope === 'crm') {
+    localList = localList.filter(p => p.entrySource === 'crm');
+  } else if (options?.tabScope === 'appointments') {
+    localList = localList.filter(
+      p => p.entrySource !== 'crm' || String(p.patientFollowUp || '').trim().toLowerCase() === 'will come' || Boolean(p.isConfirmed) || Boolean(p.isOnHold)
+    );
   }
   const todayStr = new Date().toISOString().split('T')[0];
   let confirmed = 0;
@@ -1720,6 +1770,7 @@ const ALL_DEV_USERS: User[] = [
   ...ADMIN_ONLY_USER,
   { id: 'usr-doc1', username: 'doctor', name: 'Dr. S.M. Shahidul Islam PhD', role: 'Doctor', phone: '01711111111' },
   { id: 'usr-cc1', username: 'callcenter', name: 'Call Center Desk', role: 'Call Center', phone: '01722222222' },
+  { id: 'usr-hd1', username: 'helpdesk', name: 'Help Desk', role: 'Help Desk', phone: '01788888888' },
   { id: 'usr-bc1', username: 'billing', name: 'Billing Counter Desk', role: 'Billing Counter', phone: '01733333333' },
   { id: 'usr-path1', username: 'pathology', name: 'Pathology Department', role: 'Pathology', phone: '01744444444' },
   { id: 'usr-org1', username: 'organic', name: 'Organic Health Store', role: 'Organic', phone: '01755555555' },

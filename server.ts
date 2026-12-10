@@ -146,7 +146,7 @@ interface UserRecord {
   username: string;
   password_hash: string;
   name: string;
-  role: 'System Admin' | 'Doctor' | 'Call Center' | 'Billing Counter' | 'Pathology' | 'Organic' | 'Nutrition' | 'SSD';
+  role: 'System Admin' | 'Doctor' | 'Call Center' | 'Help Desk' | 'Billing Counter' | 'Pathology' | 'Organic' | 'Nutrition' | 'SSD';
   phone?: string;
   is_active: number;
 }
@@ -210,6 +210,15 @@ const DEMO_STAFF_USERS: UserRecord[] = [
     name: 'Call Center Desk',
     role: 'Call Center',
     phone: '01722222222',
+    is_active: 1
+  },
+  {
+    id: 'usr-helpdesk',
+    username: 'helpdesk',
+    password_hash: bcrypt.hashSync('hd123', 10),
+    name: 'Help Desk',
+    role: 'Help Desk',
+    phone: '01788888888',
     is_active: 1
   },
   {
@@ -560,6 +569,13 @@ async function initDatabase() {
           nutritionStatus VARCHAR(16) DEFAULT '',
           nutritionUpdatedAt VARCHAR(64) DEFAULT '',
           nutritionUpdatedBy VARCHAR(128) DEFAULT '',
+          bookingMethod VARCHAR(64) DEFAULT '',
+          patientFollowUp VARCHAR(64) DEFAULT '',
+          softwareEntry VARCHAR(16) DEFAULT '',
+          hnNumber VARCHAR(64) DEFAULT '',
+          entrySource VARCHAR(32) DEFAULT '',
+          createdByName VARCHAR(128) DEFAULT '',
+          createdByUsername VARCHAR(128) DEFAULT '',
           INDEX idx_patients_phone (phone)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
       `);
@@ -578,7 +594,10 @@ async function initDatabase() {
         "ALTER TABLE patients ADD INDEX idx_patients_serial (serialNo)",
         "ALTER TABLE patients ADD INDEX idx_patients_date (appointmentDate)",
         "ALTER TABLE patients ADD INDEX idx_patients_doc (doctorName)",
-        "ALTER TABLE patients ADD INDEX idx_patients_confirmed (isConfirmed)"
+        "ALTER TABLE patients ADD INDEX idx_patients_confirmed (isConfirmed)",
+        "ALTER TABLE patients ADD INDEX idx_patients_hn (hnNumber)",
+        "ALTER TABLE patients ADD INDEX idx_patients_entry_source (entrySource)",
+        "ALTER TABLE patients ADD INDEX idx_patients_followup (patientFollowUp)"
       ];
       for (const idxQuery of patientIndexes) {
         try {
@@ -732,6 +751,13 @@ async function initDatabase() {
         "ALTER TABLE patients ADD COLUMN isInstant TINYINT DEFAULT 0",
         "ALTER TABLE patients ADD COLUMN instantFee DOUBLE DEFAULT 0",
         "ALTER TABLE patients ADD COLUMN isEd TINYINT DEFAULT 0",
+        "ALTER TABLE patients ADD COLUMN bookingMethod VARCHAR(64) DEFAULT ''",
+        "ALTER TABLE patients ADD COLUMN patientFollowUp VARCHAR(64) DEFAULT ''",
+        "ALTER TABLE patients ADD COLUMN softwareEntry VARCHAR(16) DEFAULT ''",
+        "ALTER TABLE patients ADD COLUMN hnNumber VARCHAR(64) DEFAULT ''",
+        "ALTER TABLE patients ADD COLUMN entrySource VARCHAR(32) DEFAULT ''",
+        "ALTER TABLE patients ADD COLUMN createdByName VARCHAR(128) DEFAULT ''",
+        "ALTER TABLE patients ADD COLUMN createdByUsername VARCHAR(128) DEFAULT ''",
         "ALTER TABLE quotations ADD COLUMN patientId VARCHAR(64) DEFAULT ''",
         "ALTER TABLE quotations ADD COLUMN patientName VARCHAR(128) DEFAULT ''",
         "ALTER TABLE quotations ADD COLUMN patientPhone VARCHAR(32) DEFAULT ''",
@@ -1018,6 +1044,13 @@ function formatPatientRow(r: any): any {
     isInstant: r.isInstant === 1 || r.isInstant === true || r.isInstant === '1' || r.isInstant === 'true',
     instantFee: r.instantFee !== null && r.instantFee !== undefined ? Number(r.instantFee) : ((r.isInstant === 1 || r.isInstant === true || r.isInstant === '1' || r.isInstant === 'true') ? 2000 : 0),
     isEd: r.isEd === 1 || r.isEd === true || r.isEd === '1' || r.isEd === 'true',
+    bookingMethod: r.bookingMethod || '',
+    patientFollowUp: r.patientFollowUp || '',
+    softwareEntry: r.softwareEntry || '',
+    hnNumber: r.hnNumber || '',
+    entrySource: r.entrySource || '',
+    createdByName: r.createdByName || '',
+    createdByUsername: r.createdByUsername || '',
     status: r.status || 'Pending Counseling',
     createdAt: r.createdAt || ''
   };
@@ -1571,6 +1604,10 @@ app.post('/api/users', authenticateToken, requireRole('System Admin'), async (re
   if (!username || !name || !role) {
     return res.status(400).json({ error: 'Username, Name, and Role are required' });
   }
+  const ALLOWED_ROLES = ['System Admin', 'Doctor', 'Call Center', 'Help Desk', 'Billing Counter', 'Pathology', 'Organic', 'Nutrition', 'SSD'];
+  if (!ALLOWED_ROLES.includes(String(role))) {
+    return res.status(400).json({ error: 'Invalid user role specified.' });
+  }
 
   const existingIdx = localData.users.findIndex(u => u.username === username);
   const password_hash = password ? bcrypt.hashSync(password, 10) : (existingIdx >= 0 ? localData.users[existingIdx].password_hash : bcrypt.hashSync('123456', 10));
@@ -1649,7 +1686,7 @@ app.delete('/api/users/:id', authenticateToken, requireRole('System Admin'), asy
 });
 
 // 4. Patients API & PDF Upload Parser
-app.get('/api/patients/summary', authenticateToken, requireRole('System Admin', 'Admin', 'Doctor', 'Call Center', 'Billing Counter', 'SSD'), async (req, res) => {
+app.get('/api/patients/summary', authenticateToken, requireRole('System Admin', 'Admin', 'Doctor', 'Call Center', 'Help Desk', 'Billing Counter', 'SSD'), async (req, res) => {
   res.json({
     dataVersion: serverDataVersion,
     timestamp: Date.now()
@@ -2231,6 +2268,21 @@ const SQL_PATIENT_PENDING = `(NOT ${SQL_PATIENT_CONFIRMED} AND consultationSeria
 const SQL_CONSULT_CONFIRMED = `(COALESCE(isConfirmed, 0) = 1 OR (consultationSerial IS NOT NULL AND consultationSerial > 0))`;
 const SQL_STAGE_POST = `(COALESCE(status, '') = 'Post Consultation' OR COALESCE(consultationStatus, '') = 'Post Consultation' OR COALESCE(postConsultationConfirmed, 0) = 1)`;
 const SQL_STAGE_PRE = `(${SQL_CONSULT_CONFIRMED} AND COALESCE(status, '') != 'Post Consultation' AND COALESCE(consultationStatus, '') != 'Post Consultation' AND COALESCE(postConsultationConfirmed, 0) != 1)`;
+const SQL_CRM_ONLY = `(COALESCE(entrySource, '') = 'crm')`;
+const SQL_VISIBLE_IN_APPOINTMENTS = `(COALESCE(entrySource, '') != 'crm' OR LOWER(TRIM(COALESCE(patientFollowUp, ''))) = 'will come' OR COALESCE(isConfirmed, 0) = 1 OR COALESCE(isOnHold, 0) = 1)`;
+
+function isRowCrmEntryLocal(p: any): boolean {
+  return Boolean(p && p.entrySource === 'crm');
+}
+
+function isRowVisibleInAppointmentsLocal(p: any): boolean {
+  if (!p) return false;
+  if (p.entrySource !== 'crm') return true;
+  if (String(p.patientFollowUp || '').trim().toLowerCase() === 'will come') return true;
+  if (isRowConfirmedLocal(p)) return true;
+  if (p.isOnHold === true || p.isOnHold === 1 || p.isOnHold === '1') return true;
+  return false;
+}
 
 function isRowConfirmedLocal(p: any): boolean {
   if (!p) return false;
@@ -2304,7 +2356,11 @@ function matchPatientQueryLocal(p: any, rawQ: string): boolean {
     p.preDoctorName,
     p.postDoctorName,
     p.department,
-    p.address
+    p.address,
+    p.hnNumber,
+    p.bookingMethod,
+    p.patientFollowUp,
+    p.createdByName
   ];
 
   for (const val of textFields) {
@@ -2360,10 +2416,21 @@ function buildPatientFilterSql(
   const stageFilter = query.consultationStage ? String(query.consultationStage).trim().toLowerCase() : '';
   const deptStatusFilter = query.deptStatus ? String(query.deptStatus).trim().toLowerCase() : '';
   const commentFilter = query.comment !== undefined ? String(query.comment).trim() : '';
+  const tabScope = query.tabScope ? String(query.tabScope).trim().toLowerCase() : '';
+  const bookingMethodFilter = query.bookingMethod !== undefined ? String(query.bookingMethod).trim() : '';
+  const followUpFilter = query.patientFollowUp !== undefined ? String(query.patientFollowUp).trim() : '';
+  const softwareEntryFilter = query.softwareEntry !== undefined ? String(query.softwareEntry).trim() : '';
+  const entryByFilter = query.entryBy !== undefined ? String(query.entryBy).trim() : '';
   const qRaw = query.q !== undefined ? String(query.q).trim() : '';
 
   const conditions: string[] = [];
   const queryParams: any[] = [];
+
+  if (tabScope === 'crm') {
+    conditions.push(SQL_CRM_ONLY);
+  } else if (tabScope === 'appointments') {
+    conditions.push(SQL_VISIBLE_IN_APPOINTMENTS);
+  }
 
   if (dateFilter && dateFilter !== 'all') {
     conditions.push('appointmentDate = ?');
@@ -2404,6 +2471,31 @@ function buildPatientFilterSql(
     } else if (deptStatusFilter === 'nutrition_pending') {
       conditions.push("COALESCE(nutritionStatus, '') != 'Yes'");
     }
+
+    if (bookingMethodFilter && bookingMethodFilter !== 'all') {
+      conditions.push("COALESCE(bookingMethod, '') = ?");
+      queryParams.push(bookingMethodFilter);
+    }
+    if (followUpFilter && followUpFilter !== 'all') {
+      if (followUpFilter === '__empty__') {
+        conditions.push("COALESCE(patientFollowUp, '') = ''");
+      } else {
+        conditions.push("COALESCE(patientFollowUp, '') = ?");
+        queryParams.push(followUpFilter);
+      }
+    }
+    if (softwareEntryFilter && softwareEntryFilter !== 'all') {
+      if (softwareEntryFilter === '__empty__') {
+        conditions.push("COALESCE(softwareEntry, '') = ''");
+      } else {
+        conditions.push("COALESCE(softwareEntry, '') = ?");
+        queryParams.push(softwareEntryFilter);
+      }
+    }
+    if (entryByFilter && entryByFilter !== 'all') {
+      conditions.push("COALESCE(createdByName, '') = ?");
+      queryParams.push(entryByFilter);
+    }
   }
 
   if (commentFilter && commentFilter !== 'all') {
@@ -2435,7 +2527,11 @@ function buildPatientFilterSql(
       'preDoctorName',
       'postDoctorName',
       'department',
-      'address'
+      'address',
+      'hnNumber',
+      'bookingMethod',
+      'patientFollowUp',
+      'createdByName'
     ];
 
     for (const col of textCols) {
@@ -2506,10 +2602,18 @@ function filterPatientsLocalList(
   const stageFilter = query.consultationStage ? String(query.consultationStage).trim().toLowerCase() : '';
   const deptStatusFilter = query.deptStatus ? String(query.deptStatus).trim().toLowerCase() : '';
   const commentFilter = query.comment !== undefined ? String(query.comment).trim() : '';
+  const tabScope = query.tabScope ? String(query.tabScope).trim().toLowerCase() : '';
+  const bookingMethodFilter = query.bookingMethod !== undefined ? String(query.bookingMethod).trim() : '';
+  const followUpFilter = query.patientFollowUp !== undefined ? String(query.patientFollowUp).trim() : '';
+  const softwareEntryFilter = query.softwareEntry !== undefined ? String(query.softwareEntry).trim() : '';
+  const entryByFilter = query.entryBy !== undefined ? String(query.entryBy).trim() : '';
   const qRaw = query.q !== undefined ? String(query.q).trim() : '';
 
   return list.filter(p => {
     if (!p) return false;
+    if (tabScope === 'crm' && !isRowCrmEntryLocal(p)) return false;
+    if (tabScope === 'appointments' && !isRowVisibleInAppointmentsLocal(p)) return false;
+
     if (dateFilter && dateFilter !== 'all') {
       if (p.appointmentDate !== dateFilter) return false;
     } else if (dateFrom || dateTo) {
@@ -2536,6 +2640,17 @@ function filterPatientsLocalList(
       } else if (deptStatusFilter === 'nutrition_pending') {
         if (p.nutritionStatus === 'Yes') return false;
       }
+
+      if (bookingMethodFilter && bookingMethodFilter !== 'all' && String(p.bookingMethod || '') !== bookingMethodFilter) return false;
+      if (followUpFilter && followUpFilter !== 'all') {
+        if (followUpFilter === '__empty__' && String(p.patientFollowUp || '').trim() !== '') return false;
+        if (followUpFilter !== '__empty__' && String(p.patientFollowUp || '') !== followUpFilter) return false;
+      }
+      if (softwareEntryFilter && softwareEntryFilter !== 'all') {
+        if (softwareEntryFilter === '__empty__' && String(p.softwareEntry || '').trim() !== '') return false;
+        if (softwareEntryFilter !== '__empty__' && String(p.softwareEntry || '') !== softwareEntryFilter) return false;
+      }
+      if (entryByFilter && entryByFilter !== 'all' && String(p.createdByName || '') !== entryByFilter) return false;
     }
 
     if (commentFilter && commentFilter !== 'all') {
@@ -2548,7 +2663,18 @@ function filterPatientsLocalList(
   });
 }
 
-app.get('/api/patients/counts', authenticateToken, requireRole('System Admin', 'Admin', 'Doctor', 'Call Center', 'Billing Counter', 'SSD', 'Pathology', 'Organic', 'Nutrition'), async (req, res) => {
+app.get('/api/patients/counts', authenticateToken, requireRole('System Admin', 'Admin', 'Doctor', 'Call Center', 'Help Desk', 'Billing Counter', 'SSD', 'Pathology', 'Organic', 'Nutrition'), async (req, res) => {
+  const requestedScope = String(req.query.tabScope || '').trim().toLowerCase();
+  const requesterRole = (req as any).user?.role;
+  if (requestedScope === 'crm' && requesterRole !== 'System Admin' && requesterRole !== 'Call Center') {
+    return res.status(403).json({ error: 'Access Denied: CRM data is restricted to System Admin and Call Center only.' });
+  }
+  if (requestedScope === 'appointments' && requesterRole !== 'System Admin' && requesterRole !== 'Admin' && requesterRole !== 'Help Desk') {
+    return res.status(403).json({ error: 'Access Denied: Appointments Import data is restricted to System Admin and Help Desk only.' });
+  }
+  if (requestedScope === 'consultation' && requesterRole !== 'System Admin' && requesterRole !== 'Admin' && requesterRole !== 'Doctor' && requesterRole !== 'Billing Counter') {
+    return res.status(403).json({ error: 'Access Denied: Consultation data is restricted to System Admin, Doctor, and Billing Counter only.' });
+  }
   const { whereSql, queryParams } = buildPatientFilterSql(req.query, { includeStatusAndStage: false });
   const todayStr = new Date().toISOString().split('T')[0];
 
@@ -2602,7 +2728,18 @@ app.get('/api/patients/counts', authenticateToken, requireRole('System Admin', '
   });
 });
 
-app.get('/api/patients', authenticateToken, requireRole('System Admin', 'Admin', 'Doctor', 'Call Center', 'Billing Counter', 'SSD', 'Pathology', 'Organic', 'Nutrition'), async (req, res) => {
+app.get('/api/patients', authenticateToken, requireRole('System Admin', 'Admin', 'Doctor', 'Call Center', 'Help Desk', 'Billing Counter', 'SSD', 'Pathology', 'Organic', 'Nutrition'), async (req, res) => {
+  const requestedScope = String(req.query.tabScope || '').trim().toLowerCase();
+  const requesterRole = (req as any).user?.role;
+  if (requestedScope === 'crm' && requesterRole !== 'System Admin' && requesterRole !== 'Call Center') {
+    return res.status(403).json({ error: 'Access Denied: CRM page is restricted to System Admin and Call Center only.' });
+  }
+  if (requestedScope === 'appointments' && requesterRole !== 'System Admin' && requesterRole !== 'Admin' && requesterRole !== 'Help Desk') {
+    return res.status(403).json({ error: 'Access Denied: Appointments Import page is restricted to System Admin and Help Desk only.' });
+  }
+  if (requestedScope === 'consultation' && requesterRole !== 'System Admin' && requesterRole !== 'Admin' && requesterRole !== 'Doctor' && requesterRole !== 'Billing Counter') {
+    return res.status(403).json({ error: 'Access Denied: Consultation page is restricted to System Admin, Doctor, and Billing Counter only.' });
+  }
   const hasExplicitPaging = req.query.page !== undefined || req.query.pageSize !== undefined;
   const hasExplicitLimit = req.query.limit !== undefined && !hasExplicitPaging;
 
@@ -2666,7 +2803,7 @@ app.get('/api/patients', authenticateToken, requireRole('System Admin', 'Admin',
   });
 });
 
-app.get('/api/patients/search', authenticateToken, requireRole('System Admin', 'Admin', 'Doctor', 'Call Center', 'Billing Counter', 'SSD'), async (req, res) => {
+app.get('/api/patients/search', authenticateToken, requireRole('System Admin', 'Admin', 'Doctor', 'Call Center', 'Help Desk', 'Billing Counter', 'SSD'), async (req, res) => {
   const query = String(req.query.q || '').trim();
   const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : 50;
   const dateFilter = req.query.date ? String(req.query.date).trim() : '';
@@ -2723,7 +2860,9 @@ app.get('/api/patients/search', authenticateToken, requireRole('System Admin', '
             OR serialNo LIKE ? 
             OR doctorName LIKE ? 
             OR notes LIKE ? 
-            OR remark LIKE ?)`;
+            OR remark LIKE ?
+            OR hnNumber LIKE ?
+            OR bookingMethod LIKE ?)`;
       
       const queryParams = [
         searchParam, 
@@ -2733,6 +2872,8 @@ app.get('/api/patients/search', authenticateToken, requireRole('System Admin', '
         `%${cleanQuery}%`, 
         searchParam, 
         searchParam, 
+        searchParam,
+        searchParam,
         searchParam
       ];
 
@@ -2939,46 +3080,114 @@ function sanitizePatientFieldsForDb(p: any): any {
     organicUpdatedBy: clampString(p.organicUpdatedBy, 120),
     nutritionStatus: clampString(p.nutritionStatus, 15),
     nutritionUpdatedAt: clampString(p.nutritionUpdatedAt, 60),
-    nutritionUpdatedBy: clampString(p.nutritionUpdatedBy, 120)
+    nutritionUpdatedBy: clampString(p.nutritionUpdatedBy, 120),
+    bookingMethod: clampString(p.bookingMethod, 60),
+    patientFollowUp: clampString(p.patientFollowUp, 60),
+    softwareEntry: clampString(p.softwareEntry, 15),
+    hnNumber: clampString(p.hnNumber, 60),
+    entrySource: clampString(p.entrySource, 30),
+    createdByName: clampString(p.createdByName, 120),
+    createdByUsername: clampString(p.createdByUsername, 120)
   };
 }
 
-app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call Center', 'Billing Counter', 'Doctor'), async (req, res) => {
+app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call Center', 'Help Desk', 'Billing Counter', 'Doctor'), async (req, res) => {
   const p = req.body;
   if (!p.name || !p.phone) {
     return res.status(400).json({ error: 'Patient Name and Phone Number are required' });
   }
 
+  const authUser = (req as any).user || {};
+  const requesterRole = String(authUser.role || '');
+  const isSystemAdmin = requesterRole === 'System Admin';
+  const isCallCenter = requesterRole === 'Call Center';
+  const isHelpDesk = requesterRole === 'Help Desk';
+  const canManageCrm = isSystemAdmin || isCallCenter;
+  const canCreateInstant = isSystemAdmin || isHelpDesk;
+  const authDisplayName = String(authUser.name || authUser.username || '').trim();
+  const authUsername = String(authUser.username || '').trim();
+
   const phoneNorm = normalizeImportedPhone(p.phone);
   const cleanPhone = clampString(phoneNorm.phone || String(p.phone).trim(), 95);
   // ONLY match by id, NEVER overwrite different appointments of the same phone number
   const existingIdx = p.id ? localData.patients.findIndex(x => x.id === p.id) : -1;
+  let existingRow: any = existingIdx >= 0 ? localData.patients[existingIdx] : null;
 
-  // Doctor role cannot create new patients
-  if ((req as any).user?.role === 'Doctor') {
-    let existsInDb = false;
-    if (existingIdx === -1 && p.id && isMySqlActive && mysqlPool) {
-      try {
-        const [rows]: any = await mysqlPool.execute('SELECT id FROM patients WHERE id = ?', [p.id]);
-        if (Array.isArray(rows) && rows.length > 0) existsInDb = true;
-      } catch {}
+  if (!existingRow && p.id && isMySqlActive && mysqlPool) {
+    try {
+      const [rows]: any = await mysqlPool.execute('SELECT * FROM patients WHERE id = ? LIMIT 1', [p.id]);
+      if (Array.isArray(rows) && rows.length > 0) {
+        existingRow = formatPatientRow(rows[0]);
+      }
+    } catch {}
+  }
+
+  // Enforce role separation for new patient registrations & edits
+  if (!existingRow) {
+    if (!canManageCrm && !canCreateInstant) {
+      return res.status(403).json({ error: 'Only System Admin, Call Center, and Help Desk are permitted to register patients.' });
     }
-    if (existingIdx === -1 && !existsInDb) {
-      return res.status(403).json({ error: 'Doctors are not permitted to add new patients. Only System Admin and Call Center can register new patients.' });
+    if (isHelpDesk && String(p.entrySource || '') === 'crm') {
+      return res.status(403).json({ error: 'Help Desk can only add Instant Appointments, not CRM registrations.' });
+    }
+    if (isCallCenter && String(p.entrySource || 'crm') !== 'crm') {
+      return res.status(403).json({ error: 'Call Center can only register CRM patients.' });
+    }
+  } else {
+    if (isCallCenter && existingRow.entrySource !== 'crm') {
+      return res.status(403).json({ error: 'Call Center can only edit CRM records.' });
+    }
+    if (isHelpDesk && existingRow.entrySource === 'crm') {
+      return res.status(403).json({ error: 'Help Desk cannot edit CRM registration details.' });
     }
   }
 
+  const targetApptDate = clampString(
+    p.appointmentDate || existingRow?.appointmentDate || new Date().toISOString().split('T')[0],
+    30
+  );
+
   let cleanSerial = '';
-  if (p.serialNo) {
+  let needsAutoDateSerial = false;
+  if (p.serialNo !== undefined && p.serialNo !== null && String(p.serialNo).trim() !== '') {
     const match = String(p.serialNo).match(/\b\d+\b/);
     if (match) cleanSerial = match[0];
   }
+  if (!cleanSerial && existingRow && existingRow.serialNo && existingRow.appointmentDate === targetApptDate) {
+    cleanSerial = String(existingRow.serialNo);
+  }
   if (!cleanSerial) {
-    cleanSerial = String(localData.patients.length + 1);
+    needsAutoDateSerial = true;
+    let sameDateCount = 0;
+    let maxSameDateSerial = 0;
+    for (const x of localData.patients) {
+      if (!x) continue;
+      if ((x.appointmentDate || '') !== targetApptDate) continue;
+      if (existingRow && x.id === existingRow.id) continue;
+      sameDateCount++;
+      const m = String(x.serialNo || '').match(/\b\d+\b/);
+      if (m) {
+        const n = parseInt(m[0], 10);
+        if (Number.isFinite(n) && n > maxSameDateSerial) {
+          maxSameDateSerial = n;
+        }
+      }
+    }
+    cleanSerial = String(Math.max(sameDateCount, maxSameDateSerial) + 1);
   }
 
+  const resolvedEntrySource = isCallCenter
+    ? 'crm'
+    : isHelpDesk
+      ? (existingRow?.entrySource || (p.entrySource && p.entrySource !== 'crm' ? String(p.entrySource) : 'instant'))
+      : canManageCrm
+        ? (p.entrySource !== undefined ? String(p.entrySource) : (existingRow?.entrySource || ''))
+        : (existingRow?.entrySource || '');
+  const resolvedCreatedByName = existingRow?.createdByName || authDisplayName || '';
+  const resolvedCreatedByUsername = existingRow?.createdByUsername || authUsername || '';
+
   const formattedPatient = sanitizePatientFieldsForDb({
-    id: existingIdx >= 0 ? localData.patients[existingIdx].id : (p.id || makeUniqueId()),
+    id: existingRow ? existingRow.id : (p.id || makeUniqueId()),
     serialNo: cleanSerial,
     name: String(p.name).trim(),
     phone: cleanPhone,
@@ -2986,46 +3195,76 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
     gender: p.gender || 'Other',
     address: p.address || '',
     doctorName: p.doctorName || 'Dr. S.M. Shahidul Islam PhD',
-    appointmentDate: p.appointmentDate || new Date().toISOString().split('T')[0],
+    appointmentDate: targetApptDate,
     appointmentTime: p.appointmentTime || '09:00 AM',
     department: p.department || 'Acupuncture',
-    status: p.status || (existingIdx >= 0 ? localData.patients[existingIdx].status : 'Pending Counseling'),
-    isConfirmed: p.isConfirmed !== undefined ? Boolean(p.isConfirmed) : (existingIdx >= 0 ? Boolean(localData.patients[existingIdx].isConfirmed) : false),
-    confirmedAt: p.confirmedAt !== undefined ? p.confirmedAt : (existingIdx >= 0 ? localData.patients[existingIdx].confirmedAt : ''),
-    consultationSerial: p.consultationSerial !== undefined ? (p.consultationSerial !== null ? Number(p.consultationSerial) : null) : (existingIdx >= 0 ? localData.patients[existingIdx].consultationSerial : null),
-    consultationStatus: p.consultationStatus !== undefined ? p.consultationStatus : (existingIdx >= 0 ? localData.patients[existingIdx].consultationStatus : ''),
-    profession: p.profession !== undefined ? p.profession : (existingIdx >= 0 ? localData.patients[existingIdx].profession : ''),
-    preDoctorName: p.preDoctorName !== undefined ? p.preDoctorName : (existingIdx >= 0 ? localData.patients[existingIdx].preDoctorName : ''),
-    postDoctorName: p.postDoctorName !== undefined ? p.postDoctorName : (existingIdx >= 0 ? localData.patients[existingIdx].postDoctorName : ''),
-    preConsultationAt: p.preConsultationAt !== undefined ? p.preConsultationAt : (existingIdx >= 0 ? localData.patients[existingIdx].preConsultationAt : ''),
-    postConsultationAt: p.postConsultationAt !== undefined ? p.postConsultationAt : (existingIdx >= 0 ? localData.patients[existingIdx].postConsultationAt : ''),
-    notes: appendUniqueNote(p.notes !== undefined ? p.notes : (p.remark !== undefined ? p.remark : (existingIdx >= 0 ? localData.patients[existingIdx].notes : '')), phoneNorm.extraNote),
-    remark: appendUniqueNote(p.remark !== undefined ? p.remark : (p.notes !== undefined ? p.notes : (existingIdx >= 0 ? localData.patients[existingIdx].remark : '')), phoneNorm.extraNote),
-    consultationComment: p.consultationComment !== undefined ? p.consultationComment : (existingIdx >= 0 ? localData.patients[existingIdx].consultationComment : ''),
-    postConsultationConfirmed: p.postConsultationConfirmed !== undefined ? Boolean(p.postConsultationConfirmed) : (existingIdx >= 0 ? Boolean(localData.patients[existingIdx].postConsultationConfirmed) : false),
-    postConfirmedAt: p.postConfirmedAt !== undefined ? p.postConfirmedAt : (existingIdx >= 0 ? localData.patients[existingIdx].postConfirmedAt : ''),
-    isOnHold: p.isOnHold !== undefined ? Boolean(p.isOnHold) : (existingIdx >= 0 ? Boolean(localData.patients[existingIdx].isOnHold) : false),
-    heldAt: p.heldAt !== undefined ? p.heldAt : (existingIdx >= 0 ? localData.patients[existingIdx].heldAt : ''),
-    holdReason: p.holdReason !== undefined ? p.holdReason : (existingIdx >= 0 ? localData.patients[existingIdx].holdReason : ''),
-    isInstant: p.isInstant !== undefined ? Boolean(p.isInstant) : (existingIdx >= 0 ? Boolean(localData.patients[existingIdx].isInstant) : false),
-    instantFee: p.instantFee !== undefined ? Number(p.instantFee) : (p.isInstant ? 2000 : (existingIdx >= 0 ? (localData.patients[existingIdx].instantFee || 0) : 0)),
-    isEd: p.isEd !== undefined ? Boolean(p.isEd) : (existingIdx >= 0 ? Boolean(localData.patients[existingIdx].isEd) : false),
-    pathologyStatus: p.pathologyStatus !== undefined ? p.pathologyStatus : (existingIdx >= 0 ? localData.patients[existingIdx].pathologyStatus : ''),
-    pathologyUpdatedAt: p.pathologyUpdatedAt !== undefined ? p.pathologyUpdatedAt : (existingIdx >= 0 ? localData.patients[existingIdx].pathologyUpdatedAt : ''),
-    pathologyUpdatedBy: p.pathologyUpdatedBy !== undefined ? p.pathologyUpdatedBy : (existingIdx >= 0 ? localData.patients[existingIdx].pathologyUpdatedBy : ''),
-    organicStatus: p.organicStatus !== undefined ? p.organicStatus : (existingIdx >= 0 ? localData.patients[existingIdx].organicStatus : ''),
-    organicUpdatedAt: p.organicUpdatedAt !== undefined ? p.organicUpdatedAt : (existingIdx >= 0 ? localData.patients[existingIdx].organicUpdatedAt : ''),
-    organicUpdatedBy: p.organicUpdatedBy !== undefined ? p.organicUpdatedBy : (existingIdx >= 0 ? localData.patients[existingIdx].organicUpdatedBy : ''),
-    nutritionStatus: p.nutritionStatus !== undefined ? p.nutritionStatus : (existingIdx >= 0 ? localData.patients[existingIdx].nutritionStatus : ''),
-    nutritionUpdatedAt: p.nutritionUpdatedAt !== undefined ? p.nutritionUpdatedAt : (existingIdx >= 0 ? localData.patients[existingIdx].nutritionUpdatedAt : ''),
-    nutritionUpdatedBy: p.nutritionUpdatedBy !== undefined ? p.nutritionUpdatedBy : (existingIdx >= 0 ? localData.patients[existingIdx].nutritionUpdatedBy : ''),
-    createdAt: p.createdAt || (existingIdx >= 0 ? localData.patients[existingIdx].createdAt : new Date().toISOString())
+    status: p.status || (existingRow ? existingRow.status : 'Pending Counseling'),
+    isConfirmed: p.isConfirmed !== undefined ? Boolean(p.isConfirmed) : (existingRow ? Boolean(existingRow.isConfirmed) : false),
+    confirmedAt: p.confirmedAt !== undefined ? p.confirmedAt : (existingRow ? existingRow.confirmedAt : ''),
+    consultationSerial: p.consultationSerial !== undefined ? (p.consultationSerial !== null ? Number(p.consultationSerial) : null) : (existingRow ? existingRow.consultationSerial : null),
+    consultationStatus: p.consultationStatus !== undefined ? p.consultationStatus : (existingRow ? existingRow.consultationStatus : ''),
+    profession: p.profession !== undefined ? p.profession : (existingRow ? existingRow.profession : ''),
+    preDoctorName: p.preDoctorName !== undefined ? p.preDoctorName : (existingRow ? existingRow.preDoctorName : ''),
+    postDoctorName: p.postDoctorName !== undefined ? p.postDoctorName : (existingRow ? existingRow.postDoctorName : ''),
+    preConsultationAt: p.preConsultationAt !== undefined ? p.preConsultationAt : (existingRow ? existingRow.preConsultationAt : ''),
+    postConsultationAt: p.postConsultationAt !== undefined ? p.postConsultationAt : (existingRow ? existingRow.postConsultationAt : ''),
+    notes: appendUniqueNote(p.notes !== undefined ? p.notes : (p.remark !== undefined ? p.remark : (existingRow ? existingRow.notes : '')), phoneNorm.extraNote),
+    remark: appendUniqueNote(p.remark !== undefined ? p.remark : (p.notes !== undefined ? p.notes : (existingRow ? existingRow.remark : '')), phoneNorm.extraNote),
+    consultationComment: p.consultationComment !== undefined ? p.consultationComment : (existingRow ? existingRow.consultationComment : ''),
+    postConsultationConfirmed: p.postConsultationConfirmed !== undefined ? Boolean(p.postConsultationConfirmed) : (existingRow ? Boolean(existingRow.postConsultationConfirmed) : false),
+    postConfirmedAt: p.postConfirmedAt !== undefined ? p.postConfirmedAt : (existingRow ? existingRow.postConfirmedAt : ''),
+    isOnHold: p.isOnHold !== undefined ? Boolean(p.isOnHold) : (existingRow ? Boolean(existingRow.isOnHold) : false),
+    heldAt: p.heldAt !== undefined ? p.heldAt : (existingRow ? existingRow.heldAt : ''),
+    holdReason: p.holdReason !== undefined ? p.holdReason : (existingRow ? existingRow.holdReason : ''),
+    isInstant: p.isInstant !== undefined ? Boolean(p.isInstant) : (existingRow ? Boolean(existingRow.isInstant) : false),
+    instantFee: p.instantFee !== undefined ? Number(p.instantFee) : (p.isInstant ? 2000 : (existingRow ? (existingRow.instantFee || 0) : 0)),
+    isEd: p.isEd !== undefined ? Boolean(p.isEd) : (existingRow ? Boolean(existingRow.isEd) : false),
+    bookingMethod: canManageCrm ? (p.bookingMethod !== undefined ? p.bookingMethod : (existingRow?.bookingMethod || '')) : (existingRow?.bookingMethod || ''),
+    patientFollowUp: canManageCrm ? (p.patientFollowUp !== undefined ? p.patientFollowUp : (existingRow?.patientFollowUp || '')) : (existingRow?.patientFollowUp || ''),
+    softwareEntry: canManageCrm ? (p.softwareEntry !== undefined ? p.softwareEntry : (existingRow?.softwareEntry || '')) : (existingRow?.softwareEntry || ''),
+    hnNumber: canManageCrm ? (p.hnNumber !== undefined ? p.hnNumber : (existingRow?.hnNumber || '')) : (existingRow?.hnNumber || ''),
+    entrySource: resolvedEntrySource,
+    createdByName: resolvedCreatedByName,
+    createdByUsername: resolvedCreatedByUsername,
+    pathologyStatus: p.pathologyStatus !== undefined ? p.pathologyStatus : (existingRow ? existingRow.pathologyStatus : ''),
+    pathologyUpdatedAt: p.pathologyUpdatedAt !== undefined ? p.pathologyUpdatedAt : (existingRow ? existingRow.pathologyUpdatedAt : ''),
+    pathologyUpdatedBy: p.pathologyUpdatedBy !== undefined ? p.pathologyUpdatedBy : (existingRow ? existingRow.pathologyUpdatedBy : ''),
+    organicStatus: p.organicStatus !== undefined ? p.organicStatus : (existingRow ? existingRow.organicStatus : ''),
+    organicUpdatedAt: p.organicUpdatedAt !== undefined ? p.organicUpdatedAt : (existingRow ? existingRow.organicUpdatedAt : ''),
+    organicUpdatedBy: p.organicUpdatedBy !== undefined ? p.organicUpdatedBy : (existingRow ? existingRow.organicUpdatedBy : ''),
+    nutritionStatus: p.nutritionStatus !== undefined ? p.nutritionStatus : (existingRow ? existingRow.nutritionStatus : ''),
+    nutritionUpdatedAt: p.nutritionUpdatedAt !== undefined ? p.nutritionUpdatedAt : (existingRow ? existingRow.nutritionUpdatedAt : ''),
+    nutritionUpdatedBy: p.nutritionUpdatedBy !== undefined ? p.nutritionUpdatedBy : (existingRow ? existingRow.nutritionUpdatedBy : ''),
+    createdAt: p.createdAt || (existingRow ? existingRow.createdAt : new Date().toISOString())
   });
 
   if (isMySqlActive && mysqlPool) {
     const conn = await mysqlPool.getConnection();
     try {
       await conn.beginTransaction();
+
+      if (needsAutoDateSerial) {
+        const [sameDateRows]: any = await conn.execute(
+          'SELECT id, serialNo FROM patients WHERE appointmentDate = ? FOR UPDATE',
+          [formattedPatient.appointmentDate]
+        );
+        let dbSameDateCount = 0;
+        let dbMaxSameDateSerial = 0;
+        if (Array.isArray(sameDateRows)) {
+          for (const r of sameDateRows) {
+            if (r.id === formattedPatient.id) continue;
+            dbSameDateCount++;
+            const m = String(r.serialNo || '').match(/\b\d+\b/);
+            if (m) {
+              const n = parseInt(m[0], 10);
+              if (Number.isFinite(n) && n > dbMaxSameDateSerial) {
+                dbMaxSameDateSerial = n;
+              }
+            }
+          }
+        }
+        formattedPatient.serialNo = String(Math.max(dbSameDateCount, dbMaxSameDateSerial) + 1);
+      }
 
       if ((formattedPatient.isConfirmed || formattedPatient.isOnHold) && (formattedPatient.consultationSerial === null || formattedPatient.consultationSerial === undefined)) {
         const [existingDbRows]: any = await conn.execute(
@@ -3046,9 +3285,9 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
           isConfirmed, confirmedAt, consultationSerial, consultationStatus, profession, preDoctorName, postDoctorName, preConsultationAt, postConsultationAt,
           consultationComment, postConsultationConfirmed, postConfirmedAt, isOnHold, heldAt, holdReason,
           pathologyStatus, pathologyUpdatedAt, pathologyUpdatedBy, organicStatus, organicUpdatedAt, organicUpdatedBy, nutritionStatus, nutritionUpdatedAt, nutritionUpdatedBy,
-          isInstant, instantFee, isEd
+          isInstant, instantFee, isEd, bookingMethod, patientFollowUp, softwareEntry, hnNumber, entrySource, createdByName, createdByUsername
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE 
           serialNo = VALUES(serialNo),
           name = VALUES(name),
@@ -3089,7 +3328,14 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
           nutritionUpdatedBy = VALUES(nutritionUpdatedBy),
           isInstant = VALUES(isInstant),
           instantFee = VALUES(instantFee),
-          isEd = VALUES(isEd)`,
+          isEd = VALUES(isEd),
+          bookingMethod = VALUES(bookingMethod),
+          patientFollowUp = VALUES(patientFollowUp),
+          softwareEntry = VALUES(softwareEntry),
+          hnNumber = VALUES(hnNumber),
+          entrySource = IF(VALUES(entrySource) != '', VALUES(entrySource), patients.entrySource),
+          createdByName = IF(patients.createdByName IS NOT NULL AND patients.createdByName != '', patients.createdByName, VALUES(createdByName)),
+          createdByUsername = IF(patients.createdByUsername IS NOT NULL AND patients.createdByUsername != '', patients.createdByUsername, VALUES(createdByUsername))`,
         [
           formattedPatient.id ?? null,
           formattedPatient.serialNo ?? null,
@@ -3132,7 +3378,14 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
           formattedPatient.nutritionUpdatedBy || '',
           formattedPatient.isInstant ? 1 : 0,
           formattedPatient.instantFee ?? (formattedPatient.isInstant ? 2000 : 0),
-          formattedPatient.isEd ? 1 : 0
+          formattedPatient.isEd ? 1 : 0,
+          formattedPatient.bookingMethod || '',
+          formattedPatient.patientFollowUp || '',
+          formattedPatient.softwareEntry || '',
+          formattedPatient.hnNumber || '',
+          formattedPatient.entrySource || '',
+          formattedPatient.createdByName || '',
+          formattedPatient.createdByUsername || ''
         ]
       );
 
@@ -3174,7 +3427,7 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
 });
 
 // Single patient confirm / un-confirm endpoint with atomic daily consultation serial allocation
-app.post('/api/patients/confirm', authenticateToken, requireRole('System Admin', 'Call Center', 'Doctor', 'Billing Counter'), async (req, res) => {
+app.post('/api/patients/confirm', authenticateToken, requireRole('System Admin', 'Help Desk', 'Doctor', 'Billing Counter'), async (req, res) => {
   const { id, isConfirmed = true, appointmentDate } = req.body;
   const idStr = id != null ? String(id).trim() : '';
   if (!idStr) {
@@ -3330,7 +3583,7 @@ app.post('/api/patients/confirm', authenticateToken, requireRole('System Admin',
 });
 
 // Single patient Hold / Un-Hold endpoint with atomic sequential serial reservation
-app.post('/api/patients/hold', authenticateToken, requireRole('System Admin', 'Call Center', 'Doctor', 'Billing Counter'), async (req, res) => {
+app.post('/api/patients/hold', authenticateToken, requireRole('System Admin', 'Help Desk', 'Doctor', 'Billing Counter'), async (req, res) => {
   const { id, isOnHold = true, holdReason = '', appointmentDate } = req.body;
   const idStr = id != null ? String(id).trim() : '';
   if (!idStr) return res.status(400).json({ error: 'Patient ID is required' });
@@ -3557,7 +3810,7 @@ app.post('/api/patients/department-status', authenticateToken, requireRole('Syst
 });
 
 // Batch confirm endpoint with atomic daily serial allocation
-app.post('/api/patients/confirm-batch', authenticateToken, requireRole('System Admin', 'Call Center', 'Doctor'), async (req, res) => {
+app.post('/api/patients/confirm-batch', authenticateToken, requireRole('System Admin', 'Help Desk', 'Doctor'), async (req, res) => {
   const { ids, patients: reqPatients } = req.body;
   const targetItems: any[] = Array.isArray(reqPatients) && reqPatients.length > 0 
     ? reqPatients 
@@ -3708,7 +3961,7 @@ app.post('/api/patients/confirm-batch', authenticateToken, requireRole('System A
   res.json({ success: true, count: updated.length, updated });
 });
 
-app.post('/api/patients/delete', authenticateToken, requireRole('System Admin', 'Call Center'), async (req, res) => {
+app.post('/api/patients/delete', authenticateToken, requireRole('System Admin', 'Help Desk'), async (req, res) => {
   const { ids } = req.body;
   if (!Array.isArray(ids) || ids.length === 0) {
     return res.status(400).json({ error: 'No patient IDs provided for deletion' });
@@ -3742,7 +3995,7 @@ app.post('/api/patients/delete', authenticateToken, requireRole('System Admin', 
 });
 
 // PDF Upload Endpoint to parse Patient Name, Gender, Age, Phone Number, Remark (Disease)
-app.post('/api/patients/upload-pdf', authenticateToken, requireRole('System Admin', 'Admin', 'Call Center', 'Doctor'), upload.single('pdfFile'), async (req: any, res: any) => {
+app.post('/api/patients/upload-pdf', authenticateToken, requireRole('System Admin', 'Admin', 'Help Desk', 'Doctor'), upload.single('pdfFile'), async (req: any, res: any) => {
   if (!req.file) {
     return res.status(400).json({ error: 'No PDF file uploaded' });
   }
@@ -3917,7 +4170,7 @@ app.post('/api/patients/upload-pdf', authenticateToken, requireRole('System Admi
 });
 
 // Upload and parse Excel Appointment File (.xlsx, .xls, .csv)
-app.post('/api/patients/upload-excel', authenticateToken, requireRole('System Admin', 'Admin', 'Call Center', 'Doctor'), upload.single('excelFile'), (req: any, res: any) => {
+app.post('/api/patients/upload-excel', authenticateToken, requireRole('System Admin', 'Admin', 'Help Desk', 'Doctor'), upload.single('excelFile'), (req: any, res: any) => {
   try {
     if (!req.file || !req.file.buffer) {
       return res.status(400).json({ error: 'No Excel file provided for upload.' });
@@ -4200,7 +4453,7 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
   const batchSize = 50;
   for (let i = 0; i < patientsList.length; i += batchSize) {
     const chunk = patientsList.slice(i, i + batchSize);
-    const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
     const values: any[] = [];
 
     for (const rawPatient of chunk) {
@@ -4235,7 +4488,14 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
         p.postConfirmedAt || '',
         p.isInstant ? 1 : 0,
         p.instantFee != null ? p.instantFee : (p.isInstant ? 2000 : 0),
-        p.isEd ? 1 : 0
+        p.isEd ? 1 : 0,
+        p.bookingMethod || '',
+        p.patientFollowUp || '',
+        p.softwareEntry || '',
+        p.hnNumber || '',
+        p.entrySource || '',
+        p.createdByName || '',
+        p.createdByUsername || ''
       );
     }
 
@@ -4243,7 +4503,8 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
       INSERT INTO patients (
         id, serialNo, name, phone, age, gender, address, doctorName, appointmentDate, appointmentTime, department, status, notes, remark, createdAt,
         isConfirmed, confirmedAt, consultationSerial, consultationStatus, profession, preDoctorName, postDoctorName, preConsultationAt, postConsultationAt,
-        consultationComment, postConsultationConfirmed, postConfirmedAt, isInstant, instantFee, isEd
+        consultationComment, postConsultationConfirmed, postConfirmedAt, isInstant, instantFee, isEd,
+        bookingMethod, patientFollowUp, softwareEntry, hnNumber, entrySource, createdByName, createdByUsername
       )
       VALUES ${placeholders}
       ON DUPLICATE KEY UPDATE
@@ -4274,7 +4535,14 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
         postConfirmedAt = IF(patients.postConfirmedAt IS NOT NULL AND patients.postConfirmedAt != '', patients.postConfirmedAt, VALUES(postConfirmedAt)),
         isInstant = VALUES(isInstant),
         instantFee = VALUES(instantFee),
-        isEd = VALUES(isEd)
+        isEd = VALUES(isEd),
+        bookingMethod = IF(VALUES(bookingMethod) != '', VALUES(bookingMethod), patients.bookingMethod),
+        patientFollowUp = IF(VALUES(patientFollowUp) != '', VALUES(patientFollowUp), patients.patientFollowUp),
+        softwareEntry = IF(VALUES(softwareEntry) != '', VALUES(softwareEntry), patients.softwareEntry),
+        hnNumber = IF(VALUES(hnNumber) != '', VALUES(hnNumber), patients.hnNumber),
+        entrySource = IF(patients.entrySource IS NOT NULL AND patients.entrySource != '', patients.entrySource, VALUES(entrySource)),
+        createdByName = IF(patients.createdByName IS NOT NULL AND patients.createdByName != '', patients.createdByName, VALUES(createdByName)),
+        createdByUsername = IF(patients.createdByUsername IS NOT NULL AND patients.createdByUsername != '', patients.createdByUsername, VALUES(createdByUsername))
     `;
 
     try {
@@ -4288,9 +4556,10 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
             `INSERT INTO patients (
               id, serialNo, name, phone, age, gender, address, doctorName, appointmentDate, appointmentTime, department, status, notes, remark, createdAt,
               isConfirmed, confirmedAt, consultationSerial, consultationStatus, profession, preDoctorName, postDoctorName, preConsultationAt, postConsultationAt,
-              consultationComment, postConsultationConfirmed, postConfirmedAt, isInstant, instantFee, isEd
+              consultationComment, postConsultationConfirmed, postConfirmedAt, isInstant, instantFee, isEd,
+              bookingMethod, patientFollowUp, softwareEntry, hnNumber, entrySource, createdByName, createdByUsername
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
               serialNo = VALUES(serialNo),
               name = VALUES(name),
@@ -4319,12 +4588,21 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
               postConfirmedAt = IF(patients.postConfirmedAt IS NOT NULL AND patients.postConfirmedAt != '', patients.postConfirmedAt, VALUES(postConfirmedAt)),
               isInstant = VALUES(isInstant),
               instantFee = VALUES(instantFee),
-              isEd = VALUES(isEd)`,
+              isEd = VALUES(isEd),
+              bookingMethod = IF(VALUES(bookingMethod) != '', VALUES(bookingMethod), patients.bookingMethod),
+              patientFollowUp = IF(VALUES(patientFollowUp) != '', VALUES(patientFollowUp), patients.patientFollowUp),
+              softwareEntry = IF(VALUES(softwareEntry) != '', VALUES(softwareEntry), patients.softwareEntry),
+              hnNumber = IF(VALUES(hnNumber) != '', VALUES(hnNumber), patients.hnNumber),
+              entrySource = IF(patients.entrySource IS NOT NULL AND patients.entrySource != '', patients.entrySource, VALUES(entrySource)),
+              createdByName = IF(patients.createdByName IS NOT NULL AND patients.createdByName != '', patients.createdByName, VALUES(createdByName)),
+              createdByUsername = IF(patients.createdByUsername IS NOT NULL AND patients.createdByUsername != '', patients.createdByUsername, VALUES(createdByUsername))`,
             [
               p.id, p.serialNo || '', p.name || '', p.phone || '', p.age || '', p.gender || 'Other', p.address || '', p.doctorName || '', p.appointmentDate || '', p.appointmentTime || '', p.department || '', p.status || '', p.notes || '', p.remark || '', p.createdAt || '',
               p.isConfirmed ? 1 : 0, p.confirmedAt || '', p.consultationSerial !== null && p.consultationSerial !== undefined ? p.consultationSerial : null, p.consultationStatus || '', p.profession || '', p.preDoctorName || '', p.postDoctorName || '', p.preConsultationAt || '', p.postConsultationAt || '',
               p.consultationComment || '', p.postConsultationConfirmed ? 1 : 0, p.postConfirmedAt || '',
-              p.isInstant ? 1 : 0, p.instantFee != null ? p.instantFee : (p.isInstant ? 2000 : 0), p.isEd ? 1 : 0
+              p.isInstant ? 1 : 0, p.instantFee != null ? p.instantFee : (p.isInstant ? 2000 : 0), p.isEd ? 1 : 0,
+              p.bookingMethod || '', p.patientFollowUp || '', p.softwareEntry || '', p.hnNumber || '',
+              p.entrySource || '', p.createdByName || '', p.createdByUsername || ''
             ]
           );
         } catch (rowErr: any) {
@@ -4335,7 +4613,7 @@ async function batchUpsertPatientsToMySQL(patientsList: any[], conn?: mysql.Pool
   }
 }
 
-app.post('/api/patients/import', authenticateToken, requireRole('System Admin', 'Admin', 'Call Center', 'Doctor'), async (req, res) => {
+app.post('/api/patients/import', authenticateToken, requireRole('System Admin', 'Admin', 'Help Desk', 'Doctor'), async (req, res) => {
   const { patients, dryRun = false } = req.body;
   if (!Array.isArray(patients)) {
     return res.status(400).json({ error: 'Invalid patient list' });
@@ -4378,7 +4656,7 @@ app.post('/api/patients/import', authenticateToken, requireRole('System Admin', 
       const m = convertBnToEn(rawS).match(/\b\d+\b/);
       const sNorm = m ? m[0] : rawS;
       const dsKey = `${d}__${sNorm}`;
-      if (!existingByDateSerial.has(dsKey)) {
+      if (x.entrySource !== 'crm' && !existingByDateSerial.has(dsKey)) {
         existingByDateSerial.set(dsKey, x);
       }
       const num = m ? parseInt(m[0], 10) : 0;
@@ -4494,6 +4772,13 @@ app.post('/api/patients/import', authenticateToken, requireRole('System Admin', 
       isInstant: p.isInstant !== undefined ? Boolean(p.isInstant) : Boolean(existingPatient?.isInstant),
       instantFee: p.instantFee !== undefined ? Number(p.instantFee) : (existingPatient?.instantFee || 0),
       isEd: p.isEd !== undefined ? Boolean(p.isEd) : Boolean(existingPatient?.isEd),
+      bookingMethod: p.bookingMethod !== undefined ? p.bookingMethod : (existingPatient?.bookingMethod || ''),
+      patientFollowUp: p.patientFollowUp !== undefined ? p.patientFollowUp : (existingPatient?.patientFollowUp || ''),
+      softwareEntry: p.softwareEntry !== undefined ? p.softwareEntry : (existingPatient?.softwareEntry || ''),
+      hnNumber: p.hnNumber !== undefined ? p.hnNumber : (existingPatient?.hnNumber || ''),
+      entrySource: existingPatient?.entrySource || 'excel',
+      createdByName: existingPatient?.createdByName || '',
+      createdByUsername: existingPatient?.createdByUsername || '',
       createdAt: existingPatient?.createdAt || p.createdAt || new Date().toISOString()
     });
 
@@ -4595,7 +4880,7 @@ app.post('/api/patients/import', authenticateToken, requireRole('System Admin', 
 });
 
 // 5. Quotations API
-app.get('/api/quotations', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter', 'Call Center', 'SSD'), async (req, res) => {
+app.get('/api/quotations', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter', 'SSD'), async (req, res) => {
   if (isMySqlActive && mysqlPool) {
     try {
       const [rows]: any = await mysqlPool.execute('SELECT * FROM quotations_v2 ORDER BY createdAt DESC');
@@ -4609,7 +4894,7 @@ app.get('/api/quotations', authenticateToken, requireRole('System Admin', 'Docto
   res.json(localData.quotations);
 });
 
-app.post('/api/quotations', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter', 'Call Center'), async (req, res) => {
+app.post('/api/quotations', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter'), async (req, res) => {
   const quotation = req.body;
   if (!quotation || typeof quotation !== 'object') {
     return res.status(400).json({ error: 'Invalid quotation payload' });
@@ -4735,7 +5020,7 @@ app.post('/api/quotations', authenticateToken, requireRole('System Admin', 'Doct
   res.json({ message: 'Quotation saved successfully', quotation, quotations: localData.quotations });
 });
 
-app.delete('/api/quotations/:id', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter', 'Call Center'), async (req, res) => {
+app.delete('/api/quotations/:id', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter'), async (req, res) => {
   const { id } = req.params;
 
   if (isMySqlActive && mysqlPool) {
@@ -4763,7 +5048,7 @@ app.delete('/api/quotations/:id', authenticateToken, requireRole('System Admin',
   res.json({ message: 'Quotation deleted successfully', quotations: localData.quotations });
 });
 
-app.post('/api/quotations/delete', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter', 'Call Center'), async (req, res) => {
+app.post('/api/quotations/delete', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter'), async (req, res) => {
   const { ids } = req.body;
   if (!Array.isArray(ids) || ids.length === 0) {
     return res.status(400).json({ error: 'No quotation IDs provided for deletion' });
@@ -4797,7 +5082,7 @@ app.post('/api/quotations/delete', authenticateToken, requireRole('System Admin'
 });
 
 // 6. Catalog API
-app.get('/api/catalog', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter', 'Call Center', 'SSD'), async (req, res) => {
+app.get('/api/catalog', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter', 'SSD'), async (req, res) => {
   if (isMySqlActive && mysqlPool) {
     try {
       const [rows]: any = await mysqlPool.execute('SELECT * FROM catalog ORDER BY orderIndex ASC, id ASC');
@@ -4811,7 +5096,7 @@ app.get('/api/catalog', authenticateToken, requireRole('System Admin', 'Doctor',
   res.json(localData.catalog);
 });
 
-app.post('/api/catalog', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter', 'Call Center'), async (req, res) => {
+app.post('/api/catalog', authenticateToken, requireRole('System Admin', 'Doctor', 'Billing Counter'), async (req, res) => {
   const { catalog } = req.body;
   if (Array.isArray(catalog)) {
     const enrichedCatalog = catalog.map((item: any, idx: number) => ({

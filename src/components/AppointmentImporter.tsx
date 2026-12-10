@@ -29,7 +29,7 @@ import {
   FileX,
   Undo2
 } from 'lucide-react';
-import { Patient, InvoiceQuotation, User as UserModel } from '../types';
+import { Patient, InvoiceQuotation, User as UserModel, isPatientVisibleInAppointments } from '../types';
 import { parseExcelAppointmentFile, downloadSampleExcelTemplate, ParsedExcelPatient } from '../utils/excelHelper';
 import { importPatientsFromExcelApi, previewImportPatientsApi, ImportPatientRowOutcome, PatientCountsResponse, deletePatientsApi, confirmPatientApi, confirmBatchPatientsApi, addOrUpdatePatientApi } from '../utils/storage';
 import { matchPatient, matchSearchQuery } from '../utils/searchHelper';
@@ -555,41 +555,46 @@ export const AppointmentImporter: React.FC<AppointmentImporterProps> = ({
     onServerFilterChange({ status: activeSubTab, q: debouncedSearchQ });
   }, [isServerPaginated, activeSubTab, debouncedSearchQ, onServerFilterChange]);
 
+  const visiblePatients = useMemo(() => {
+    if (isServerPaginated) return patients;
+    return patients.filter(p => isPatientVisibleInAppointments(p));
+  }, [patients, isServerPaginated]);
+
   const totalAppointmentsCount = useMemo(() => {
     if (isServerPaginated) {
-      return serverCounts?.total ?? serverTotalPatients ?? patients.length;
+      return serverCounts?.total ?? serverTotalPatients ?? visiblePatients.length;
     }
     if (isDateFiltering) {
-      return patients.filter(p => getPatientDate(p) === selectedDateFilter).length;
+      return visiblePatients.filter(p => getPatientDate(p) === selectedDateFilter).length;
     }
-    return patients.length;
-  }, [patients, isDateFiltering, selectedDateFilter, isServerPaginated, serverTotalPatients, serverCounts]);
+    return visiblePatients.length;
+  }, [visiblePatients, isDateFiltering, selectedDateFilter, isServerPaginated, serverTotalPatients, serverCounts]);
 
   const confirmedCountTotal = useMemo(() => {
     if (isServerPaginated) {
       return serverCounts?.confirmed ?? 0;
     }
     if (isDateFiltering) {
-      return patients.filter(p => !!p.isConfirmed && getPatientDate(p) === selectedDateFilter).length;
+      return visiblePatients.filter(p => !!p.isConfirmed && getPatientDate(p) === selectedDateFilter).length;
     }
-    return patients.filter(p => !!p.isConfirmed).length;
-  }, [patients, isDateFiltering, selectedDateFilter, isServerPaginated, serverCounts]);
+    return visiblePatients.filter(p => !!p.isConfirmed).length;
+  }, [visiblePatients, isDateFiltering, selectedDateFilter, isServerPaginated, serverCounts]);
 
   const pendingCountTotal = useMemo(() => {
     if (isServerPaginated) {
       return serverCounts?.pending ?? 0;
     }
     if (isDateFiltering) {
-      return patients.filter(p => !p.isConfirmed && p.consultationSerial == null && getPatientDate(p) === selectedDateFilter).length;
+      return visiblePatients.filter(p => !p.isConfirmed && p.consultationSerial == null && getPatientDate(p) === selectedDateFilter).length;
     }
-    return patients.filter(p => !p.isConfirmed && p.consultationSerial == null).length;
-  }, [patients, isDateFiltering, selectedDateFilter, isServerPaginated, serverCounts]);
+    return visiblePatients.filter(p => !p.isConfirmed && p.consultationSerial == null).length;
+  }, [visiblePatients, isDateFiltering, selectedDateFilter, isServerPaginated, serverCounts]);
 
   const filteredPatients = useMemo(() => {
     if (isServerPaginated) {
-      return patients;
+      return visiblePatients;
     }
-    return patients.filter(p => {
+    return visiblePatients.filter(p => {
       if (activeSubTab === 'confirmed') {
         if (!p.isConfirmed) return false;
       } else if (activeSubTab === 'pending') {
@@ -605,7 +610,7 @@ export const AppointmentImporter: React.FC<AppointmentImporterProps> = ({
 
       return matchesText && matchesDate;
     });
-  }, [patients, activeSubTab, deferredFilterText, selectedDateFilter, isServerPaginated]);
+  }, [visiblePatients, activeSubTab, deferredFilterText, selectedDateFilter, isServerPaginated]);
 
   const activePageSize = isServerPaginated ? (serverPageSize ?? pageSize) : pageSize;
   const totalPatientsCount = isServerPaginated ? serverTotalPatients! : filteredPatients.length;
@@ -670,7 +675,7 @@ export const AppointmentImporter: React.FC<AppointmentImporterProps> = ({
                 className="flex items-center gap-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold px-4 py-2.5 rounded-xl border border-emerald-500/50 shadow transition cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" />
-                <span>New Patient Entry</span>
+                <span>Instant Appointment</span>
               </button>
             )}
           </div>
@@ -1103,7 +1108,7 @@ export const AppointmentImporter: React.FC<AppointmentImporterProps> = ({
             <div className="relative flex-1 sm:w-60">
               <input
                 type="text"
-                placeholder="Search by name, phone..."
+                placeholder="Search name, phone, HN..."
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
                 className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -1194,13 +1199,44 @@ export const AppointmentImporter: React.FC<AppointmentImporterProps> = ({
                           {p.serialNo || itemDisplayIndex}
                         </td>
                         <td className="px-3 py-3 font-medium text-emerald-900 whitespace-nowrap text-sm">
-                          <span className="px-2.5 py-1 bg-emerald-50 border border-emerald-300 rounded-md font-semibold text-emerald-950 text-xs">
-                            {p.appointmentDate ? formatDateDisplay(p.appointmentDate) : 'Today'}
-                          </span>
+                          <div className="flex flex-col items-start gap-0.5">
+                            <span className="px-2.5 py-1 bg-emerald-50 border border-emerald-300 rounded-md font-semibold text-emerald-950 text-xs">
+                              {p.appointmentDate ? formatDateDisplay(p.appointmentDate) : 'Today'}
+                            </span>
+                            {p.appointmentTime && (
+                              <span className="text-[11px] text-slate-500 font-medium pl-0.5">
+                                {p.appointmentTime}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3.5 py-3 font-normal text-slate-800 text-sm whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            <span>{p.name}</span>
+                          <div className="flex flex-col gap-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{p.name}</span>
+                              {p.hnNumber && (
+                                <span className="px-1.5 py-0.5 bg-slate-100 text-slate-700 border border-slate-200 rounded text-[10px] font-semibold">
+                                  HN: {p.hnNumber}
+                                </span>
+                              )}
+                            </div>
+                            {(p.bookingMethod || p.patientFollowUp || p.softwareEntry) && (
+                              <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500">
+                                {p.bookingMethod && (
+                                  <span className="text-sky-700 font-medium">{p.bookingMethod}</span>
+                                )}
+                                {p.patientFollowUp && (
+                                  <span className="text-amber-700 font-medium">
+                                    {p.bookingMethod ? '• ' : ''}{p.patientFollowUp}
+                                  </span>
+                                )}
+                                {p.softwareEntry && (
+                                  <span className={p.softwareEntry === 'Yes' ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}>
+                                    {(p.bookingMethod || p.patientFollowUp) ? '• ' : ''}Entry: {p.softwareEntry}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </td>
                         <td className="px-3.5 py-3 text-slate-800 font-normal text-sm whitespace-nowrap">

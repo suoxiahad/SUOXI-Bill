@@ -35,6 +35,13 @@ export interface Patient {
   isInstant?: boolean;
   instantFee?: number; // 2000 BDT for instant patients, 0 / free (-) for regular
   isEd?: boolean;      // Erectile Dysfunction specialized patient
+  bookingMethod?: string;
+  patientFollowUp?: string;
+  softwareEntry?: 'Yes' | 'No' | '' | string;
+  hnNumber?: string;
+  entrySource?: 'crm' | 'excel' | 'instant' | '' | string;
+  createdByName?: string;
+  createdByUsername?: string;
   pathologyStatus?: 'Yes' | 'No' | '';
   pathologyUpdatedAt?: string;
   pathologyUpdatedBy?: string;
@@ -45,6 +52,47 @@ export interface Patient {
   nutritionUpdatedAt?: string;
   nutritionUpdatedBy?: string;
 }
+
+export const isPatientCrmEntry = (p?: Pick<Patient, 'entrySource'> | null): boolean =>
+  Boolean(p && p.entrySource === 'crm');
+
+export const isPatientVisibleInAppointments = (
+  p?: Pick<Patient, 'entrySource' | 'patientFollowUp' | 'isConfirmed' | 'isOnHold'> | null
+): boolean => {
+  if (!p) return false;
+  if (p.entrySource !== 'crm') return true;
+  if (String(p.patientFollowUp || '').trim().toLowerCase() === 'will come') return true;
+  if (Boolean(p.isConfirmed) || Boolean(p.isOnHold)) return true;
+  return false;
+};
+
+export const BOOKING_METHOD_OPTIONS = [
+  'Phone GP',
+  'Phone BL',
+  'IP Call',
+  'WhatsApp',
+  'Imo Call',
+  'Telegram',
+  'Messenger',
+  'Dr. Sir Page',
+  'MBBS',
+  'Hospital Page',
+  'Ai Sensy WhatsApp',
+  'Tidio'
+] as const;
+
+export const PATIENT_FOLLOW_UP_OPTIONS = [
+  'Will Come',
+  "Won't Come",
+  'Will Come Later',
+  'No Receive',
+  'Phone Off',
+  'Number Busy',
+  'Waiting',
+  'Will Inform by Call'
+] as const;
+
+export const SOFTWARE_ENTRY_OPTIONS = ['Yes', 'No'] as const;
 
 export interface IndividualTreatment {
   id: string;
@@ -209,7 +257,7 @@ export interface CatalogItem {
   orderIndex?: number;
 }
 
-export type UserRole = 'System Admin' | 'Doctor' | 'Call Center' | 'Billing Counter' | 'Pathology' | 'Organic' | 'Nutrition' | 'SSD';
+export type UserRole = 'System Admin' | 'Doctor' | 'Call Center' | 'Help Desk' | 'Billing Counter' | 'Pathology' | 'Organic' | 'Nutrition' | 'SSD';
 
 export interface User {
   id: string;

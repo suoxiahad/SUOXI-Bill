@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Lock, LogIn } from 'lucide-react';
 import { Navbar } from './components/Navbar';
 import { AppointmentImporter } from './components/AppointmentImporter';
+import { CrmDashboard } from './components/CrmDashboard';
 import { Consultation } from './components/Consultation';
 import { QuotationBuilder } from './components/QuotationBuilder';
 import { QuotationPrintView } from './components/QuotationPrintView';
@@ -52,10 +53,11 @@ import {
   syncPatientsToDailySheet 
 } from './services/googleSheetsService';
 
-type AppTab = 'appointments' | 'consultation' | 'quotation' | 'history' | 'catalog' | 'users' | 'departments' | 'reports';
+type AppTab = 'appointments' | 'crm' | 'consultation' | 'quotation' | 'history' | 'catalog' | 'users' | 'departments' | 'reports';
 
 const TAB_TO_SLUG: Record<AppTab, string> = {
   appointments: '/appointments',
+  crm: '/crm',
   consultation: '/consultation',
   quotation: '/quotation',
   history: '/history',
@@ -67,6 +69,7 @@ const TAB_TO_SLUG: Record<AppTab, string> = {
 
 const SLUG_TO_TAB: Record<string, AppTab> = {
   '/appointments': 'appointments',
+  '/crm': 'crm',
   '/consultation': 'consultation',
   '/quotation': 'quotation',
   '/history': 'history',
@@ -82,7 +85,8 @@ function normalizePath(pathname: string): string {
 }
 
 function getDefaultTabForRole(role?: User['role']): AppTab {
-  if (role === 'Call Center') return 'appointments';
+  if (role === 'Call Center') return 'crm';
+  if (role === 'Help Desk') return 'appointments';
   if (role === 'Doctor') return 'consultation';
   if (role === 'Billing Counter') return 'history';
   if (role === 'Pathology' || role === 'Organic' || role === 'Nutrition') return 'departments';
@@ -95,7 +99,8 @@ function canRoleAccessTab(role: User['role'] | undefined, tab: AppTab): boolean 
   if (!role) return false;
   if (role === 'System Admin') return true;
   if (role === 'Doctor') return tab === 'consultation' || tab === 'quotation' || tab === 'history' || tab === 'users';
-  if (role === 'Call Center') return tab === 'appointments' || tab === 'consultation' || tab === 'users';
+  if (role === 'Call Center') return tab === 'crm' || tab === 'users';
+  if (role === 'Help Desk') return tab === 'appointments' || tab === 'users';
   if (role === 'Billing Counter') return tab === 'consultation' || tab === 'history' || tab === 'users';
   if (role === 'Pathology' || role === 'Organic' || role === 'Nutrition') return tab === 'departments' || tab === 'users';
   if (role === 'SSD') return tab === 'reports' || tab === 'users';
@@ -131,6 +136,8 @@ export default function App() {
   const [printQuotation, setPrintQuotation] = useState<InvoiceQuotation | null>(null);
   const [printReturnTab, setPrintReturnTab] = useState<AppTab | null>(null);
   const [isAddPatientOpen, setIsAddPatientOpen] = useState(false);
+  const [patientModalMode, setPatientModalMode] = useState<'crm' | 'instant'>('crm');
+  const [editingCrmPatient, setEditingCrmPatient] = useState<Patient | null>(null);
   const [consultationSubTab, setConsultationSubTab] = useState<'pre' | 'post'>('pre');
 
   const todayStr = new Date().toISOString().split('T')[0];
@@ -149,6 +156,19 @@ export default function App() {
     status: 'all' | 'confirmed' | 'pending';
     q: string;
   }>({ status: 'all', q: '' });
+  const [crmFilter, setCrmFilter] = useState<{
+    bookingMethod: string;
+    patientFollowUp: string;
+    softwareEntry: string;
+    entryBy: string;
+    q: string;
+  }>({
+    bookingMethod: 'all',
+    patientFollowUp: 'all',
+    softwareEntry: 'all',
+    entryBy: 'all',
+    q: ''
+  });
   const [consultationFilter, setConsultationFilter] = useState<{
     comment: string;
     q: string;
@@ -162,6 +182,8 @@ export default function App() {
   activeTabRef.current = activeTab;
   const appointmentsFilterRef = useRef(appointmentsFilter);
   appointmentsFilterRef.current = appointmentsFilter;
+  const crmFilterRef = useRef(crmFilter);
+  crmFilterRef.current = crmFilter;
   const consultationSubTabRef = useRef(consultationSubTab);
   consultationSubTabRef.current = consultationSubTab;
   const consultationFilterRef = useRef(consultationFilter);
@@ -176,6 +198,7 @@ export default function App() {
     tab: typeof activeTab,
     overrides?: {
       appt?: { status: 'all' | 'confirmed' | 'pending'; q: string };
+      crm?: { bookingMethod: string; patientFollowUp: string; softwareEntry: string; entryBy: string; q: string };
       consultStage?: 'pre' | 'post';
       consult?: { comment: string; q: string };
       dept?: { deptStatus: string; q: string };
@@ -185,6 +208,7 @@ export default function App() {
       const stage = overrides?.consultStage ?? consultationSubTabRef.current;
       const cf = overrides?.consult ?? consultationFilterRef.current;
       return {
+        tabScope: 'consultation',
         status: 'confirmed',
         consultationStage: stage,
         comment: stage === 'post' ? cf.comment : undefined,
@@ -194,13 +218,26 @@ export default function App() {
     if (tab === 'departments') {
       const df = overrides?.dept ?? departmentsFilterRef.current;
       return {
+        tabScope: 'departments',
         consultationStage: 'post',
         deptStatus: df.deptStatus,
         q: df.q
       };
     }
+    if (tab === 'crm') {
+      const crmf = overrides?.crm ?? crmFilterRef.current;
+      return {
+        tabScope: 'crm',
+        bookingMethod: crmf.bookingMethod,
+        patientFollowUp: crmf.patientFollowUp,
+        softwareEntry: crmf.softwareEntry,
+        entryBy: crmf.entryBy,
+        q: crmf.q
+      };
+    }
     const af = overrides?.appt ?? appointmentsFilterRef.current;
     return {
+      tabScope: 'appointments',
       status: af.status,
       q: af.q
     };
@@ -209,7 +246,9 @@ export default function App() {
   const loadServerPatientCounts = useCallback(async (targetDate?: string) => {
     const activeDate = targetDate ?? selectedWorkingDateRef.current;
     if (activeDate !== 'all') return null;
-    const counts = await fetchPatientsCountsApi({ date: 'all' });
+    const currentTab = activeTabRef.current;
+    const tabScope = currentTab === 'crm' ? 'crm' : (currentTab === 'appointments' ? 'appointments' : undefined);
+    const counts = await fetchPatientsCountsApi({ date: 'all', tabScope });
     if (selectedWorkingDateRef.current === 'all') {
       setServerPatientCounts(counts);
     }
@@ -350,7 +389,38 @@ export default function App() {
     appointmentsFilterRef.current = next;
     setAppointmentsFilter(next);
     if (selectedWorkingDateRef.current === 'all' && activeTabRef.current === 'appointments') {
-      refreshServerPageForFilter({ status: next.status, q: next.q });
+      refreshServerPageForFilter({ tabScope: 'appointments', status: next.status, q: next.q });
+    }
+  }, [refreshServerPageForFilter]);
+
+  const handleCrmFilterChange = useCallback((next: {
+    bookingMethod: string;
+    patientFollowUp: string;
+    softwareEntry: string;
+    entryBy: string;
+    q: string;
+  }) => {
+    const prev = crmFilterRef.current;
+    if (
+      prev.bookingMethod === next.bookingMethod &&
+      prev.patientFollowUp === next.patientFollowUp &&
+      prev.softwareEntry === next.softwareEntry &&
+      prev.entryBy === next.entryBy &&
+      prev.q === next.q
+    ) {
+      return;
+    }
+    crmFilterRef.current = next;
+    setCrmFilter(next);
+    if (selectedWorkingDateRef.current === 'all' && activeTabRef.current === 'crm') {
+      refreshServerPageForFilter({
+        tabScope: 'crm',
+        bookingMethod: next.bookingMethod,
+        patientFollowUp: next.patientFollowUp,
+        softwareEntry: next.softwareEntry,
+        entryBy: next.entryBy,
+        q: next.q
+      });
     }
   }, [refreshServerPageForFilter]);
 
@@ -362,6 +432,7 @@ export default function App() {
     if (selectedWorkingDateRef.current === 'all' && activeTabRef.current === 'consultation') {
       const stage = consultationSubTabRef.current;
       refreshServerPageForFilter({
+        tabScope: 'consultation',
         status: 'confirmed',
         consultationStage: stage,
         comment: stage === 'post' ? next.comment : undefined,
@@ -377,6 +448,7 @@ export default function App() {
     if (selectedWorkingDateRef.current === 'all' && activeTabRef.current === 'consultation') {
       const cf = consultationFilterRef.current;
       refreshServerPageForFilter({
+        tabScope: 'consultation',
         status: 'confirmed',
         consultationStage: nextStage,
         comment: nextStage === 'post' ? cf.comment : undefined,
@@ -395,6 +467,7 @@ export default function App() {
     setDepartmentsFilter(next);
     if (selectedWorkingDateRef.current === 'all' && activeTabRef.current === 'departments') {
       refreshServerPageForFilter({
+        tabScope: 'departments',
         consultationStage: 'post',
         deptStatus: next.deptStatus,
         q: next.q
@@ -408,7 +481,7 @@ export default function App() {
     prevServerTabRef.current = activeTab;
     if (prevTab === activeTab) return;
     if (selectedWorkingDateRef.current !== 'all') return;
-    if (activeTab !== 'appointments' && activeTab !== 'consultation' && activeTab !== 'departments') return;
+    if (activeTab !== 'appointments' && activeTab !== 'crm' && activeTab !== 'consultation' && activeTab !== 'departments') return;
 
     const user = getActiveUser();
     if (!user || !user.token) return;
@@ -746,24 +819,28 @@ export default function App() {
   };
 
   const handleSavePatient = async (patient: Patient) => {
-    if (currentUser?.role === 'Doctor' || currentUser?.role === 'SSD') {
+    const userRole = currentUser?.role;
+    if (userRole !== 'System Admin' && userRole !== 'Call Center' && userRole !== 'Help Desk') {
       return;
     }
-    const patientToSave = { ...patient };
-    const hadNoId = !patientToSave.id;
-    if (hadNoId) {
-      patientToSave.id = makeUniqueId();
-    }
-    // If registering from Consultation page or a fresh walk-in, automatically confirm for Pre Consultation (serial assigned by server)
-    if (!patientToSave.isConfirmed && (activeTab === 'consultation' || hadNoId)) {
-      patientToSave.isConfirmed = true;
-      patientToSave.confirmedAt = new Date().toISOString();
-      patientToSave.consultationStatus = 'Pre Consultation';
-      patientToSave.status = 'Pre Consultation';
-    }
+    const desiredSource = patient.entrySource || (userRole === 'Help Desk' ? 'instant' : 'crm');
+    if (userRole === 'Help Desk' && desiredSource === 'crm') return;
+    if (userRole === 'Call Center' && desiredSource !== 'crm') return;
+
+    const patientToSave: Patient = {
+      ...patient,
+      id: patient.id || makeUniqueId(),
+      entrySource: desiredSource,
+      createdByName: patient.createdByName || currentUser?.name || currentUser?.username || '',
+      createdByUsername: patient.createdByUsername || currentUser?.username || '',
+      isConfirmed: Boolean(patient.isConfirmed),
+      status: patient.isConfirmed ? patient.status : (patient.status || 'Pending Counseling')
+    };
     const result = await addOrUpdatePatientApi(patientToSave);
     if (result.patient) {
       handleUpdatePatient(result.patient);
+    } else {
+      handleUpdatePatient(patientToSave);
     }
   };
 
@@ -883,10 +960,6 @@ export default function App() {
       <Navbar
         activeTab={activeTab}
         setActiveTab={navigateToTab}
-        onOpenAddPatient={() => {
-          if (currentUser?.role === 'Doctor') return;
-          setIsAddPatientOpen(true);
-        }}
         onSearchPhone={handleSearchPhoneInNavbar}
         patientCount={patients.length}
         quotationCount={quotations.length}
@@ -935,31 +1008,91 @@ export default function App() {
             )}
             <div className={printQuotation ? 'hidden' : ''}>
             <div className={activeTab === 'appointments' ? 'block' : 'hidden'}>
-              <AppointmentImporter
-                patients={patients}
-                quotations={quotations}
-                selectedDateFilter={selectedWorkingDate}
-                onDateFilterChange={handleWorkingDateChange}
-                serverTotalPatients={selectedWorkingDate === 'all' ? patientsTotal : undefined}
-                serverPage={patientsPage}
-                serverPageSize={patientsPageSize}
-                serverCounts={selectedWorkingDate === 'all' ? serverPatientCounts : undefined}
-                onServerPageChange={handlePatientsPageChange}
-                onServerPageSizeChange={handlePatientsPageSizeChange}
-                onServerFilterChange={handleAppointmentsFilterChange}
-                onRefreshPatients={() => initializeAppData(true)}
-                onUpdatePatient={handleUpdatePatient}
-                onUpdatePatients={handleUpdatePatients}
-                onRemovePatients={handleRemovePatients}
-                onSyncPatientsList={setPatients}
-                onSelectPatientForQuotation={handleSelectPatientForQuotation}
-                onOpenAddPatient={currentUser?.role !== 'Doctor' ? () => setIsAddPatientOpen(true) : undefined}
-                currentUser={currentUser}
-              />
+              {(currentUser?.role === 'System Admin' || currentUser?.role === 'Help Desk') ? (
+                <AppointmentImporter
+                  patients={patients}
+                  quotations={quotations}
+                  selectedDateFilter={selectedWorkingDate}
+                  onDateFilterChange={handleWorkingDateChange}
+                  serverTotalPatients={selectedWorkingDate === 'all' ? patientsTotal : undefined}
+                  serverPage={patientsPage}
+                  serverPageSize={patientsPageSize}
+                  serverCounts={selectedWorkingDate === 'all' ? serverPatientCounts : undefined}
+                  onServerPageChange={handlePatientsPageChange}
+                  onServerPageSizeChange={handlePatientsPageSizeChange}
+                  onServerFilterChange={handleAppointmentsFilterChange}
+                  onRefreshPatients={() => initializeAppData(true)}
+                  onUpdatePatient={handleUpdatePatient}
+                  onUpdatePatients={handleUpdatePatients}
+                  onRemovePatients={handleRemovePatients}
+                  onSyncPatientsList={setPatients}
+                  onSelectPatientForQuotation={handleSelectPatientForQuotation}
+                  onOpenAddPatient={
+                    (currentUser?.role === 'System Admin' || currentUser?.role === 'Help Desk')
+                      ? () => {
+                          setEditingCrmPatient(null);
+                          setPatientModalMode('instant');
+                          setIsAddPatientOpen(true);
+                        }
+                      : undefined
+                  }
+                  currentUser={currentUser}
+                />
+              ) : (
+                <div className="bg-white rounded-3xl p-12 text-center border border-slate-200 max-w-md mx-auto my-12 space-y-4 shadow-sm">
+                  <div className="w-14 h-14 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center mx-auto border border-rose-100">
+                    <Lock className="w-7 h-7" />
+                  </div>
+                  <h3 className="text-xl font-bold text-slate-800">Access Restricted</h3>
+                  <p className="text-sm text-slate-500 leading-relaxed">
+                    Appointments Import page is accessible only by System Admin and Help Desk accounts.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className={activeTab === 'crm' ? 'block' : 'hidden'}>
+              {(currentUser?.role === 'System Admin' || currentUser?.role === 'Call Center') ? (
+                <CrmDashboard
+                  patients={patients}
+                  currentUser={currentUser}
+                  selectedDateFilter={selectedWorkingDate}
+                  onDateFilterChange={handleWorkingDateChange}
+                  serverTotalPatients={selectedWorkingDate === 'all' ? patientsTotal : undefined}
+                  serverPage={patientsPage}
+                  serverPageSize={patientsPageSize}
+                  serverCounts={selectedWorkingDate === 'all' ? serverPatientCounts : undefined}
+                  onServerPageChange={handlePatientsPageChange}
+                  onServerPageSizeChange={handlePatientsPageSizeChange}
+                  onServerFilterChange={handleCrmFilterChange}
+                  onRefreshPatients={() => initializeAppData(true)}
+                  onUpdatePatient={handleUpdatePatient}
+                  onOpenNewRegistration={() => {
+                    setEditingCrmPatient(null);
+                    setPatientModalMode('crm');
+                    setIsAddPatientOpen(true);
+                  }}
+                  onEditRegistration={(patient) => {
+                    setEditingCrmPatient(patient);
+                    setPatientModalMode('crm');
+                    setIsAddPatientOpen(true);
+                  }}
+                />
+              ) : (
+                <div className="bg-white rounded-3xl p-12 text-center border border-slate-200 max-w-md mx-auto my-12 space-y-4 shadow-sm">
+                  <div className="w-14 h-14 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center mx-auto border border-rose-100">
+                    <Lock className="w-7 h-7" />
+                  </div>
+                  <h3 className="text-xl font-bold text-slate-800">Access Restricted</h3>
+                  <p className="text-sm text-slate-500 leading-relaxed">
+                    CRM page is accessible only by System Admin and Call Center accounts.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className={activeTab === 'consultation' ? 'block' : 'hidden'}>
-              {(currentUser?.role === 'System Admin' || currentUser?.role === 'Doctor' || currentUser?.role === 'Billing Counter' || currentUser?.role === 'Call Center') ? (
+              {(currentUser?.role === 'System Admin' || currentUser?.role === 'Doctor' || currentUser?.role === 'Billing Counter') ? (
                 <Consultation
                   patients={patients}
                   quotations={quotations}
@@ -989,7 +1122,7 @@ export default function App() {
                   </div>
                   <h3 className="text-xl font-bold text-slate-800">Access Restricted</h3>
                   <p className="text-sm text-slate-500 leading-relaxed">
-                    Consultation tab is accessible only by Doctor, Billing Counter, Call Center, and System Admin accounts.
+                    Consultation tab is accessible only by Doctor, Billing Counter, and System Admin accounts.
                   </p>
                 </div>
               )}
@@ -1117,9 +1250,20 @@ export default function App() {
 
       {/* Modals */}
       <PatientModal
-        isOpen={isAddPatientOpen && currentUser?.role !== 'Doctor'}
-        onClose={() => setIsAddPatientOpen(false)}
+        isOpen={
+          isAddPatientOpen &&
+          (currentUser?.role === 'System Admin' ||
+            (patientModalMode === 'crm' && currentUser?.role === 'Call Center') ||
+            (patientModalMode === 'instant' && currentUser?.role === 'Help Desk'))
+        }
+        onClose={() => {
+          setIsAddPatientOpen(false);
+          setEditingCrmPatient(null);
+        }}
         onSave={handleSavePatient}
+        currentUser={currentUser}
+        patientToEdit={editingCrmPatient}
+        mode={patientModalMode}
       />
 
       <LoginModal
