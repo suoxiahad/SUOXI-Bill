@@ -152,7 +152,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <header ref={headerRef} className="bg-slate-900 text-white shadow-xl sticky top-0 z-40 print:hidden">
       {/* Top Banner / Hospital Branding */}
-      <div className="max-w-[1720px] mx-auto px-4 sm:px-6 lg:px-8 py-3">
+      <div className="w-full mx-auto px-3 sm:px-5 lg:px-6 py-3">
         <div className="flex flex-col md:flex-row items-center justify-between gap-4">
           
           {/* Logo & Brand */}
@@ -209,8 +209,8 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="bg-slate-950 border-t border-slate-800 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-[1720px] mx-auto flex items-center gap-2 overflow-x-auto py-2.5 scrollbar-none text-xs sm:text-sm">
+      <div className="bg-slate-950 border-t border-slate-800 px-3 sm:px-5 lg:px-6">
+        <div className="w-full mx-auto flex items-center gap-2 overflow-x-auto py-2.5 scrollbar-none text-xs sm:text-sm">
           
           {canAccessAppointments && (
             <button

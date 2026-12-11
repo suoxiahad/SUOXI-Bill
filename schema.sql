@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS patients (
     department VARCHAR(100),
     status VARCHAR(50) DEFAULT 'Pending Counseling',
     notes TEXT,
+    crmEditHistory LONGTEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_phone (phone),
@@ -105,4 +106,30 @@ CREATE TABLE IF NOT EXISTS invoice_quotations (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_quotation_number (quotation_number),
     INDEX idx_patient_phone (patient_phone)
+);
+
+-- 5. SMS Logs Table
+CREATE TABLE IF NOT EXISTS sms_logs (
+    id VARCHAR(64) PRIMARY KEY,
+    patientId VARCHAR(64) DEFAULT '',
+    patientName VARCHAR(191) DEFAULT '',
+    phone VARCHAR(64) NOT NULL,
+    normalizedPhone VARCHAR(64) NOT NULL,
+    message TEXT NOT NULL,
+    type VARCHAR(16) DEFAULT 'text',
+    label VARCHAR(32) DEFAULT 'transactional',
+    templateId VARCHAR(64) DEFAULT '',
+    templateName VARCHAR(128) DEFAULT '',
+    status VARCHAR(16) NOT NULL,
+    isTest TINYINT(1) DEFAULT 0,
+    shootId VARCHAR(128) DEFAULT '',
+    gatewayResponse TEXT,
+    errorCode VARCHAR(32) DEFAULT '',
+    errorMessage VARCHAR(255) DEFAULT '',
+    sentByName VARCHAR(128) DEFAULT '',
+    sentByUsername VARCHAR(128) DEFAULT '',
+    sentByRole VARCHAR(64) DEFAULT '',
+    sentAt VARCHAR(64) NOT NULL,
+    INDEX idx_sms_logs_patient (patientId),
+    INDEX idx_sms_logs_sent_at (sentAt)
 );

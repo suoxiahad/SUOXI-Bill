@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Plus, Save, Trash2, CheckCircle2, ArrowUp, ArrowDown, ChevronsUp, ChevronsDown, Hash, Briefcase, RotateCcw, Check, Sparkles, MessageSquare, Pencil, X, FileSpreadsheet } from 'lucide-react';
+import { Settings, Plus, Save, Trash2, CheckCircle2, ArrowUp, ArrowDown, ChevronsUp, ChevronsDown, Hash, Briefcase, RotateCcw, Check, Sparkles, MessageSquare, MessageSquareText, Pencil, X, FileSpreadsheet } from 'lucide-react';
 import { CatalogItem, Patient } from '../types';
 import { DEFAULT_PROFESSIONS, getProfessionsLocal, saveProfessionsApi, DEFAULT_CONSULTATION_COMMENTS, getConsultationCommentsLocal, saveConsultationCommentsApi } from '../utils/storage';
 import { GoogleSheetsSettings } from './GoogleSheetsSettings';
+import { SmsSettings } from './SmsSettings';
 
 interface ItemPositionControllerProps {
   currentPosition: number;
@@ -119,7 +120,7 @@ export const CatalogSettings: React.FC<CatalogSettingsProps> = ({
 }) => {
   const [items, setItems] = useState<CatalogItem[]>(catalog);
   const [isSaved, setIsSaved] = useState(false);
-  const [activeSettingTab, setActiveSettingTab] = useState<'catalog' | 'professions' | 'comments' | 'google-sheets'>('catalog');
+  const [activeSettingTab, setActiveSettingTab] = useState<'catalog' | 'professions' | 'comments' | 'google-sheets' | 'sms'>('catalog');
   
   const [professionList, setProfessionList] = useState<string[]>(() => {
     return professions && professions.length > 0 ? professions : getProfessionsLocal();
@@ -520,6 +521,22 @@ export const CatalogSettings: React.FC<CatalogSettingsProps> = ({
             Live API
           </span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSettingTab('sms')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeSettingTab === 'sms'
+              ? 'bg-white text-slate-900 shadow-sm border border-slate-200'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+          }`}
+        >
+          <MessageSquareText className="w-4 h-4 text-sky-600" />
+          <span>SMS Gateway &amp; Templates</span>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
+            Gateway + Test
+          </span>
+        </button>
       </div>
 
       {isSaved && (
@@ -791,6 +808,8 @@ export const CatalogSettings: React.FC<CatalogSettingsProps> = ({
         </div>
       ) : activeSettingTab === 'google-sheets' ? (
         <GoogleSheetsSettings patients={patients} />
+      ) : activeSettingTab === 'sms' ? (
+        <SmsSettings />
       ) : (
         /* Catalog Grid by Category */
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

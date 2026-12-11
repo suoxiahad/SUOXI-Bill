@@ -17,6 +17,7 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/multer": "^2.2.0",
     "@vitejs/plugin-react": "^5.0.4",
+    "bangladesh-geojson": "^1.0.0",
     "bcryptjs": "^3.0.3",
     "compression": "^1.8.2",
     "dotenv": "^17.2.3",

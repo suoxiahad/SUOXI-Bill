@@ -1,4 +1,4 @@
-import { Patient, InvoiceQuotation, CatalogItem, User } from '../types';
+import { Patient, InvoiceQuotation, CatalogItem, User, CrmEditHistoryEntry, SmsTemplate, SmsSettingsPublic, SmsLogEntry } from '../types';
 import { DEFAULT_CATALOG } from '../data/defaultCatalog';
 import { idbGet, idbSet, idbDel, idbClear, migrateFromLocalStorageToIndexedDb } from './indexedDb';
 import { makeUniqueId } from './id';
@@ -1215,6 +1215,177 @@ export const addOrUpdatePatientApi = async (patient: Patient): Promise<{ success
   }
 
   return { success: false, patient };
+};
+
+export const fetchCrmEditHistoryApi = async (
+  patientId: string
+): Promise<{ history: CrmEditHistoryEntry[]; fromServer: boolean }> => {
+  const cleanId = String(patientId || '').trim();
+  if (!cleanId) return { history: [], fromServer: false };
+
+  try {
+    const res = await fetch(`/api/patients/${encodeURIComponent(cleanId)}/crm-history`, {
+      headers: getAuthHeader()
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const history = Array.isArray(data?.history) ? (data.history as CrmEditHistoryEntry[]) : [];
+      const current = getPatientsLocal();
+      const existing = current.find(p => p && p.id === cleanId);
+      if (existing) {
+        updatePatientLocal({ ...existing, crmEditHistory: history });
+      }
+      return { history, fromServer: true };
+    } else {
+      await inspectResponseAuthError(res);
+    }
+  } catch (err) {
+    console.warn('Error fetching CRM edit history:', err);
+  }
+
+  const localPatient = getPatientsLocal().find(p => p && p.id === cleanId);
+  return {
+    history: Array.isArray(localPatient?.crmEditHistory) ? localPatient!.crmEditHistory! : [],
+    fromServer: false
+  };
+};
+
+// ==================== SMS GATEWAY APIs ====================
+export const fetchSmsConfigApi = async (): Promise<{ settings: SmsSettingsPublic; templates: SmsTemplate[] }> => {
+  const res = await fetch('/api/sms/config', { headers: getAuthHeader() });
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to load SMS configuration');
+  }
+  return res.json();
+};
+
+export const saveSmsConfigApi = async (payload: {
+  apiKey?: string;
+  clearApiKey?: boolean;
+  senderId: string;
+  defaultLabel: 'transactional' | 'promotional';
+  enabled: boolean;
+}): Promise<{ success: boolean; settings: SmsSettingsPublic }> => {
+  const res = await fetch('/api/sms/config', {
+    method: 'POST',
+    headers: getAuthHeader(),
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to save SMS configuration');
+  }
+  return res.json();
+};
+
+export const fetchSmsTemplatesApi = async (): Promise<{
+  templates: SmsTemplate[];
+  gatewayConfigured: boolean;
+  senderId: string;
+  defaultLabel: 'transactional' | 'promotional';
+}> => {
+  const res = await fetch('/api/sms/templates', { headers: getAuthHeader() });
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to load SMS templates');
+  }
+  return res.json();
+};
+
+export const saveSmsTemplatesApi = async (
+  templates: SmsTemplate[]
+): Promise<{ success: boolean; templates: SmsTemplate[] }> => {
+  const res = await fetch('/api/sms/templates', {
+    method: 'POST',
+    headers: getAuthHeader(),
+    body: JSON.stringify({ templates })
+  });
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to save SMS templates');
+  }
+  return res.json();
+};
+
+export const fetchSmsBalanceApi = async (): Promise<{ balanceText: string }> => {
+  const res = await fetch('/api/sms/balance', { headers: getAuthHeader() });
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to fetch SMS balance');
+  }
+  return res.json();
+};
+
+export const sendTestSmsApi = async (payload: {
+  phone: string;
+  message: string;
+  label?: 'transactional' | 'promotional';
+}): Promise<{ success: boolean; log: SmsLogEntry; error?: string }> => {
+  const res = await fetch('/api/sms/test', {
+    method: 'POST',
+    headers: getAuthHeader(),
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    throw new Error(data.error || 'Test SMS failed');
+  }
+  return data;
+};
+
+export const sendPatientSmsApi = async (payload: {
+  patientId: string;
+  phone: string;
+  message: string;
+  templateId?: string;
+  templateName?: string;
+  label?: 'transactional' | 'promotional';
+}): Promise<{ success: boolean; log: SmsLogEntry; error?: string }> => {
+  const res = await fetch('/api/sms/send', {
+    method: 'POST',
+    headers: getAuthHeader(),
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    throw new Error(data.error || 'Failed to send SMS');
+  }
+  return data;
+};
+
+export const fetchSmsLogsApi = async (options?: {
+  patientId?: string;
+  limit?: number;
+}): Promise<{ logs: SmsLogEntry[] }> => {
+  const params = new URLSearchParams();
+  if (options?.patientId) params.set('patientId', options.patientId);
+  if (options?.limit) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  const res = await fetch(`/api/sms/logs${qs ? `?${qs}` : ''}`, { headers: getAuthHeader() });
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to fetch SMS logs');
+  }
+  return res.json();
+};
+
+export const fetchSmsDlrApi = async (shootId: string): Promise<{ shootId: string; raw: string; data: any }> => {
+  const res = await fetch(`/api/sms/dlr/${encodeURIComponent(shootId)}`, { headers: getAuthHeader() });
+  if (!res.ok) {
+    await inspectResponseAuthError(res);
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to check delivery report');
+  }
+  return res.json();
 };
 
 export const confirmPatientApi = async (patientOrId: string | Patient, isConfirmed: boolean = true): Promise<{ patient?: Patient; patients: Patient[] }> => {

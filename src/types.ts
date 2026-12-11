@@ -51,6 +51,24 @@ export interface Patient {
   nutritionStatus?: 'Yes' | 'No' | '';
   nutritionUpdatedAt?: string;
   nutritionUpdatedBy?: string;
+  crmEditHistory?: CrmEditHistoryEntry[];
+}
+
+export interface CrmFieldChange {
+  field: string;
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface CrmEditHistoryEntry {
+  id: string;
+  editedAt: string;
+  editedByName: string;
+  editedByUsername: string;
+  editedByRole: string;
+  action: 'created' | 'updated';
+  changes: CrmFieldChange[];
 }
 
 export const isPatientCrmEntry = (p?: Pick<Patient, 'entrySource'> | null): boolean =>
@@ -93,6 +111,94 @@ export const PATIENT_FOLLOW_UP_OPTIONS = [
 ] as const;
 
 export const SOFTWARE_ENTRY_OPTIONS = ['Yes', 'No'] as const;
+
+export const DISEASE_OPTIONS = [
+  'Allergic Rhinitis',
+  'Ankle Pain',
+  'Asthma',
+  'Autism',
+  'Back and knee pain',
+  'Back Pain',
+  "Bell's Palsy",
+  'Body Aches',
+  'Bone Loss',
+  'Carpal Tunnel Syndrome',
+  'Cervical Spondylosis',
+  'Chronic Cough',
+  'Deafness',
+  'Dementia',
+  'Depression',
+  'Diabetic Gangrene',
+  'Difficulty Swallowing',
+  'Disc Prolapse',
+  'DMD',
+  'Earache',
+  'Erectile Dysfunction (ED)',
+  'Excessive Salivation',
+  'Fatty Liver',
+  'Fibromyalgia',
+  'Finger Pain',
+  'Frozen Shoulder',
+  'Gas Problem',
+  'Gouty Arthritis',
+  'Hair Problem',
+  'Hand Numbness',
+  'Hand Pain',
+  'Hand Tingling',
+  'Headache',
+  'Hearing Loss',
+  'IBD',
+  'IBS',
+  'Insomnia',
+  'Intellectual Disability',
+  'Joint Pain',
+  'Knee Pain',
+  'L4-L5',
+  'L4-L5 Problem',
+  'Leg Pain',
+  'Leg Paralysis',
+  'Leg Swelling',
+  'Leg Tingling',
+  'Loss of Appetite',
+  'Low Back Pain',
+  'Lumbar Spondylosis',
+  'Male Sexual Dysfunction',
+  'Migraine',
+  'MND',
+  'Muscle Pain',
+  'Muscle Weakness',
+  'Neck Pain',
+  'Nerve Compression',
+  'Nerve Problem',
+  'Obesity',
+  'Osteoarthritis',
+  'Ozone Therapy',
+  'Paralysis',
+  'PCOS',
+  'Plantar Fasciitis',
+  'PLID',
+  'Premature Ejaculation',
+  'Pruritus (Itching)',
+  'Rheumatoid Arthritis',
+  'Sciatica',
+  'Sexual Disease',
+  'Shoulder Pain',
+  'Slurred Speech',
+  'Snoring',
+  'Sore Throat',
+  'Spinal pain',
+  'Spine Pain',
+  'Sprain',
+  'Stiff Neck',
+  'Stroke',
+  'Tennis Elbow',
+  'Thyroid Disease',
+  'Tinnitus',
+  'Trigeminal Neuralgia',
+  'Varicose Veins',
+  'Waist to leg pain',
+  'Wrist Joint Pain'
+] as const;
 
 export interface IndividualTreatment {
   id: string;
@@ -266,5 +372,46 @@ export interface User {
   role: UserRole;
   phone?: string;
   token?: string;
+}
+
+export interface SmsTemplate {
+  id: string;
+  name: string;
+  body: string;
+  label?: 'transactional' | 'promotional';
+  updatedAt?: string;
+}
+
+export interface SmsSettingsPublic {
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  senderId: string;
+  defaultLabel: 'transactional' | 'promotional';
+  enabled: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface SmsLogEntry {
+  id: string;
+  patientId?: string;
+  patientName?: string;
+  phone: string;
+  normalizedPhone: string;
+  message: string;
+  type: 'text' | 'unicode';
+  label: 'transactional' | 'promotional';
+  templateId?: string;
+  templateName?: string;
+  status: 'sent' | 'failed';
+  isTest?: boolean;
+  shootId?: string;
+  gatewayResponse?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  sentByName: string;
+  sentByUsername: string;
+  sentByRole: string;
+  sentAt: string;
 }
 

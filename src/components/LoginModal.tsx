@@ -53,7 +53,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, canClose = true,
       onLoginSuccess(loggedInUser);
       onClose();
     } catch (err: any) {
-      setError(err.message || 'Invalid username or password!');
+      setError(err.message || 'Invalid Employee ID or password!');
     } finally {
       setLoading(false);
     }
@@ -106,13 +106,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, canClose = true,
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                User ID / Username:
+                Employee ID:
               </label>
               <input
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. admin, doctor, helpdesk, callcenter, billing, ssd"
+                placeholder="e.g. 1001"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
                 required
               />

@@ -8,7 +8,6 @@ import multer from 'multer';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import * as XLSX from 'xlsx';
-import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { PDFParse } from 'pdf-parse';
 import compression from 'compression';
@@ -345,13 +344,49 @@ const DEFAULT_CONSULTATION_COMMENTS = [
   'Attended Counseling'
 ];
 
+const DEFAULT_SMS_SETTINGS = {
+  apiKey: '',
+  senderId: '',
+  defaultLabel: 'transactional' as 'transactional' | 'promotional',
+  enabled: true,
+  updatedAt: '',
+  updatedBy: ''
+};
+
+const DEFAULT_SMS_TEMPLATES = [
+  {
+    id: 'tpl-appt-confirm',
+    name: 'Appointment Confirmation (EN)',
+    body: 'Dear {name}, your appointment at SUO XI Hospital (Acupuncture) is scheduled on {date} at {time} with {doctor}.',
+    label: 'transactional' as const,
+    updatedAt: ''
+  },
+  {
+    id: 'tpl-followup-bn',
+    name: 'Follow-Up Reminder (BN)',
+    body: 'প্রিয় {name}, সুও শি হাসপাতাল (আকুপাংচার)-এ {date} তারিখে {time}-এ আপনার অ্যাপয়েন্টমেন্ট রয়েছে। বিস্তারিত জানতে আমাদের সাথে যোগাযোগ করুন।',
+    label: 'transactional' as const,
+    updatedAt: ''
+  },
+  {
+    id: 'tpl-callback-en',
+    name: 'No Receive / Callback Notice',
+    body: 'Dear {name}, we tried calling you regarding your consultation at SUO XI Hospital (Acupuncture). Please call us back at your convenience.',
+    label: 'transactional' as const,
+    updatedAt: ''
+  }
+];
+
 let localData = {
   users: INITIAL_USERS,
   patients: INITIAL_PATIENTS,
   quotations: [] as any[],
   catalog: DEFAULT_CATALOG,
   professions: DEFAULT_PROFESSIONS,
-  comments: DEFAULT_CONSULTATION_COMMENTS
+  comments: DEFAULT_CONSULTATION_COMMENTS,
+  smsSettings: DEFAULT_SMS_SETTINGS,
+  smsTemplates: DEFAULT_SMS_TEMPLATES,
+  smsLogs: [] as any[]
 };
 
 function loadLocalDb() {
@@ -420,6 +455,13 @@ function loadLocalDb() {
         catalog: catalogList,
         professions: Array.isArray(parsed.professions) && parsed.professions.length > 0 ? parsed.professions : DEFAULT_PROFESSIONS,
         comments: Array.isArray(parsed.comments) && parsed.comments.length > 0 ? parsed.comments : DEFAULT_CONSULTATION_COMMENTS,
+        smsSettings: parsed.smsSettings && typeof parsed.smsSettings === 'object'
+          ? { ...DEFAULT_SMS_SETTINGS, ...parsed.smsSettings }
+          : DEFAULT_SMS_SETTINGS,
+        smsTemplates: Array.isArray(parsed.smsTemplates) && parsed.smsTemplates.length > 0
+          ? parsed.smsTemplates
+          : DEFAULT_SMS_TEMPLATES,
+        smsLogs: Array.isArray(parsed.smsLogs) ? parsed.smsLogs : [],
         dataVersion: serverDataVersion,
         ozonOutdoor40Migrated: ozonMigrated
       } as any;
@@ -576,6 +618,7 @@ async function initDatabase() {
           entrySource VARCHAR(32) DEFAULT '',
           createdByName VARCHAR(128) DEFAULT '',
           createdByUsername VARCHAR(128) DEFAULT '',
+          crmEditHistory LONGTEXT,
           INDEX idx_patients_phone (phone)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
       `);
@@ -708,6 +751,33 @@ async function initDatabase() {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
       `);
 
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS sms_logs (
+          id VARCHAR(64) PRIMARY KEY,
+          patientId VARCHAR(64) DEFAULT '',
+          patientName VARCHAR(191) DEFAULT '',
+          phone VARCHAR(64) NOT NULL,
+          normalizedPhone VARCHAR(64) NOT NULL,
+          message TEXT NOT NULL,
+          type VARCHAR(16) DEFAULT 'text',
+          label VARCHAR(32) DEFAULT 'transactional',
+          templateId VARCHAR(64) DEFAULT '',
+          templateName VARCHAR(128) DEFAULT '',
+          status VARCHAR(16) NOT NULL,
+          isTest TINYINT DEFAULT 0,
+          shootId VARCHAR(128) DEFAULT '',
+          gatewayResponse TEXT,
+          errorCode VARCHAR(32) DEFAULT '',
+          errorMessage VARCHAR(255) DEFAULT '',
+          sentByName VARCHAR(128) DEFAULT '',
+          sentByUsername VARCHAR(128) DEFAULT '',
+          sentByRole VARCHAR(64) DEFAULT '',
+          sentAt VARCHAR(64) NOT NULL,
+          INDEX idx_sms_logs_patient (patientId),
+          INDEX idx_sms_logs_sent_at (sentAt)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      `);
+
       // Exhaustive safe column migrations for existing MySQL tables (run AFTER CREATE TABLE statements)
       const migrations = [
         "ALTER TABLE patients ADD COLUMN serialNo VARCHAR(32) DEFAULT ''",
@@ -758,6 +828,7 @@ async function initDatabase() {
         "ALTER TABLE patients ADD COLUMN entrySource VARCHAR(32) DEFAULT ''",
         "ALTER TABLE patients ADD COLUMN createdByName VARCHAR(128) DEFAULT ''",
         "ALTER TABLE patients ADD COLUMN createdByUsername VARCHAR(128) DEFAULT ''",
+        "ALTER TABLE patients ADD COLUMN crmEditHistory LONGTEXT",
         "ALTER TABLE quotations ADD COLUMN patientId VARCHAR(64) DEFAULT ''",
         "ALTER TABLE quotations ADD COLUMN patientName VARCHAR(128) DEFAULT ''",
         "ALTER TABLE quotations ADD COLUMN patientPhone VARCHAR(32) DEFAULT ''",
@@ -1051,6 +1122,10 @@ function formatPatientRow(r: any): any {
     entrySource: r.entrySource || '',
     createdByName: r.createdByName || '',
     createdByUsername: r.createdByUsername || '',
+    crmEditHistory: (() => {
+      const parsed = parseJsonColumn<any[]>(r.crmEditHistory, []);
+      return Array.isArray(parsed) ? parsed : [];
+    })(),
     status: r.status || 'Pending Counseling',
     createdAt: r.createdAt || ''
   };
@@ -3087,9 +3162,144 @@ function sanitizePatientFieldsForDb(p: any): any {
     hnNumber: clampString(p.hnNumber, 60),
     entrySource: clampString(p.entrySource, 30),
     createdByName: clampString(p.createdByName, 120),
-    createdByUsername: clampString(p.createdByUsername, 120)
+    createdByUsername: clampString(p.createdByUsername, 120),
+    crmEditHistory: Array.isArray(p.crmEditHistory) ? p.crmEditHistory : []
   };
 }
+
+const CRM_HISTORY_TRACKED_FIELDS: Array<{ key: string; label: string; get: (r: any) => string }> = [
+  { key: 'name', label: 'Patient Name', get: (r) => String(r?.name ?? '').trim() },
+  { key: 'phone', label: 'Phone Number', get: (r) => String(r?.phone ?? '').trim() },
+  { key: 'remark', label: 'Disease', get: (r) => String(r?.remark || r?.notes || '').trim() },
+  { key: 'age', label: 'Age', get: (r) => String(r?.age ?? '').trim() },
+  { key: 'gender', label: 'Gender', get: (r) => String(r?.gender ?? '').trim() },
+  { key: 'appointmentDate', label: 'Appointment Date', get: (r) => String(r?.appointmentDate ?? '').trim() },
+  { key: 'appointmentTime', label: 'Time Slot', get: (r) => String(r?.appointmentTime ?? '').trim() },
+  { key: 'doctorName', label: 'Doctor', get: (r) => String(r?.doctorName ?? '').trim() },
+  { key: 'address', label: 'Address', get: (r) => String(r?.address ?? '').trim() },
+  { key: 'bookingMethod', label: 'Booking Method', get: (r) => String(r?.bookingMethod ?? '').trim() },
+  { key: 'patientFollowUp', label: 'Patient Follow Up', get: (r) => String(r?.patientFollowUp ?? '').trim() },
+  { key: 'softwareEntry', label: 'Software Entry', get: (r) => String(r?.softwareEntry ?? '').trim() },
+  { key: 'hnNumber', label: 'HN Number', get: (r) => String(r?.hnNumber ?? '').trim() },
+  {
+    key: 'isInstant',
+    label: 'Instant Patient',
+    get: (r) => (r?.isInstant === true || r?.isInstant === 1 || r?.isInstant === '1' || r?.isInstant === 'true') ? 'Yes' : 'No'
+  },
+  {
+    key: 'isEd',
+    label: 'ED Patient',
+    get: (r) => (r?.isEd === true || r?.isEd === 1 || r?.isEd === '1' || r?.isEd === 'true') ? 'Yes' : 'No'
+  }
+];
+
+function buildNextCrmEditHistory(existingRow: any, nextRow: any, authUser: any, isCrmRecord: boolean): any[] {
+  const prevHistory = Array.isArray(existingRow?.crmEditHistory) ? existingRow.crmEditHistory : [];
+  if (!isCrmRecord) return prevHistory;
+
+  const editedByName = String(authUser?.name || authUser?.username || 'Staff').trim();
+  const editedByUsername = String(authUser?.username || '').trim();
+  const editedByRole = String(authUser?.role || '').trim();
+  const editedAt = new Date().toISOString();
+
+  if (!existingRow) {
+    const initialChanges = CRM_HISTORY_TRACKED_FIELDS
+      .map((field) => {
+        const val = field.get(nextRow);
+        if (!val || (val === 'No' && (field.key === 'isInstant' || field.key === 'isEd'))) {
+          return null;
+        }
+        return {
+          field: field.key,
+          label: field.label,
+          oldValue: '',
+          newValue: val
+        };
+      })
+      .filter(Boolean);
+
+    if (initialChanges.length === 0) return prevHistory;
+    return [
+      {
+        id: makeUniqueId(),
+        editedAt,
+        editedByName,
+        editedByUsername,
+        editedByRole,
+        action: 'created',
+        changes: initialChanges
+      },
+      ...prevHistory
+    ].slice(0, 250);
+  }
+
+  const changes: Array<{ field: string; label: string; oldValue: string; newValue: string }> = [];
+  for (const field of CRM_HISTORY_TRACKED_FIELDS) {
+    const oldVal = field.get(existingRow);
+    const newVal = field.get(nextRow);
+    if (oldVal !== newVal) {
+      changes.push({
+        field: field.key,
+        label: field.label,
+        oldValue: oldVal,
+        newValue: newVal
+      });
+    }
+  }
+
+  if (changes.length === 0) {
+    return prevHistory;
+  }
+
+  return [
+    {
+      id: makeUniqueId(),
+      editedAt,
+      editedByName,
+      editedByUsername,
+      editedByRole,
+      action: 'updated',
+      changes
+    },
+    ...prevHistory
+  ].slice(0, 250);
+}
+
+app.get('/api/patients/:id/crm-history', authenticateToken, requireRole('System Admin', 'Call Center'), async (req, res) => {
+  const patientId = String(req.params.id || '').trim();
+  if (!patientId) {
+    return res.status(400).json({ error: 'Patient ID is required' });
+  }
+
+  let patient: any = null;
+  if (isMySqlActive && mysqlPool) {
+    try {
+      const [rows]: any = await mysqlPool.execute('SELECT * FROM patients WHERE id = ? LIMIT 1', [patientId]);
+      if (Array.isArray(rows) && rows.length > 0) {
+        patient = formatPatientRow(rows[0]);
+      }
+    } catch (err) {
+      console.error('Error loading CRM edit history from MySQL:', err);
+    }
+  }
+
+  if (!patient) {
+    patient = localData.patients.find((x: any) => x && x.id === patientId) || null;
+  }
+
+  if (!patient || patient.entrySource !== 'crm') {
+    return res.status(404).json({ error: 'CRM patient record not found' });
+  }
+
+  res.json({
+    id: patient.id,
+    name: patient.name,
+    phone: patient.phone,
+    createdAt: patient.createdAt || '',
+    createdByName: patient.createdByName || '',
+    history: Array.isArray(patient.crmEditHistory) ? patient.crmEditHistory : []
+  });
+});
 
 app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call Center', 'Help Desk', 'Billing Counter', 'Doctor'), async (req, res) => {
   const p = req.body;
@@ -3113,7 +3323,7 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
   const existingIdx = p.id ? localData.patients.findIndex(x => x.id === p.id) : -1;
   let existingRow: any = existingIdx >= 0 ? localData.patients[existingIdx] : null;
 
-  if (!existingRow && p.id && isMySqlActive && mysqlPool) {
+  if (p.id && isMySqlActive && mysqlPool) {
     try {
       const [rows]: any = await mysqlPool.execute('SELECT * FROM patients WHERE id = ? LIMIT 1', [p.id]);
       if (Array.isArray(rows) && rows.length > 0) {
@@ -3238,6 +3448,9 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
     createdAt: p.createdAt || (existingRow ? existingRow.createdAt : new Date().toISOString())
   });
 
+  const isCrmRecord = resolvedEntrySource === 'crm' || existingRow?.entrySource === 'crm';
+  formattedPatient.crmEditHistory = buildNextCrmEditHistory(existingRow, formattedPatient, authUser, isCrmRecord);
+
   if (isMySqlActive && mysqlPool) {
     const conn = await mysqlPool.getConnection();
     try {
@@ -3285,9 +3498,9 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
           isConfirmed, confirmedAt, consultationSerial, consultationStatus, profession, preDoctorName, postDoctorName, preConsultationAt, postConsultationAt,
           consultationComment, postConsultationConfirmed, postConfirmedAt, isOnHold, heldAt, holdReason,
           pathologyStatus, pathologyUpdatedAt, pathologyUpdatedBy, organicStatus, organicUpdatedAt, organicUpdatedBy, nutritionStatus, nutritionUpdatedAt, nutritionUpdatedBy,
-          isInstant, instantFee, isEd, bookingMethod, patientFollowUp, softwareEntry, hnNumber, entrySource, createdByName, createdByUsername
+          isInstant, instantFee, isEd, bookingMethod, patientFollowUp, softwareEntry, hnNumber, entrySource, createdByName, createdByUsername, crmEditHistory
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE 
           serialNo = VALUES(serialNo),
           name = VALUES(name),
@@ -3335,7 +3548,8 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
           hnNumber = VALUES(hnNumber),
           entrySource = IF(VALUES(entrySource) != '', VALUES(entrySource), patients.entrySource),
           createdByName = IF(patients.createdByName IS NOT NULL AND patients.createdByName != '', patients.createdByName, VALUES(createdByName)),
-          createdByUsername = IF(patients.createdByUsername IS NOT NULL AND patients.createdByUsername != '', patients.createdByUsername, VALUES(createdByUsername))`,
+          createdByUsername = IF(patients.createdByUsername IS NOT NULL AND patients.createdByUsername != '', patients.createdByUsername, VALUES(createdByUsername)),
+          crmEditHistory = VALUES(crmEditHistory)`,
         [
           formattedPatient.id ?? null,
           formattedPatient.serialNo ?? null,
@@ -3385,7 +3599,8 @@ app.post('/api/patients', authenticateToken, requireRole('System Admin', 'Call C
           formattedPatient.hnNumber || '',
           formattedPatient.entrySource || '',
           formattedPatient.createdByName || '',
-          formattedPatient.createdByUsername || ''
+          formattedPatient.createdByUsername || '',
+          JSON.stringify(formattedPatient.crmEditHistory || [])
         ]
       );
 
@@ -5262,6 +5477,675 @@ app.post('/api/settings/comments', authenticateToken, requireRole('System Admin'
   res.status(400).json({ error: 'Invalid comments data' });
 });
 
+// ==================== SMS GATEWAY INTEGRATION (msg.mram.com.bd) ====================
+const MRAM_ERROR_CODES: Record<string, string> = {
+  '1002': 'Sender ID / Masking Not Found (1002)',
+  '1003': 'API Not Found or Invalid API Key (1003)',
+  '1004': 'SPAM Detected by Gateway (1004)',
+  '1005': 'SMS Gateway Internal Error (1005)',
+  '1006': 'SMS Gateway Internal Error (1006)',
+  '1007': 'SMS Balance Insufficient (1007)',
+  '1008': 'Message is Empty (1008)',
+  '1009': 'Message Type Not Set (text/unicode) (1009)',
+  '1010': 'Invalid User & Password (1010)',
+  '1011': 'Invalid User Id (1011)',
+  '1012': 'Invalid Mobile Number (1012)',
+  '1013': 'API Limit Error (1013)',
+  '1014': 'No Matching Template (1014)',
+  '1015': 'SMS Content Validation Fails (1015)',
+  '1016': 'Server IP Address Not Allowed in Gateway Portal (1016)',
+  '1019': 'SMS Purpose / Label Missing (1019)'
+};
+
+function maskSmsApiKey(apiKey: string): string {
+  const clean = String(apiKey || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return '••••••';
+  return `••••••${clean.slice(-4)}`;
+}
+
+function toPublicSmsSettings(raw: any) {
+  const s = raw || DEFAULT_SMS_SETTINGS;
+  return {
+    hasApiKey: Boolean(String(s.apiKey || '').trim()),
+    maskedApiKey: maskSmsApiKey(s.apiKey || ''),
+    senderId: String(s.senderId || '').trim(),
+    defaultLabel: s.defaultLabel === 'promotional' ? 'promotional' : 'transactional',
+    enabled: s.enabled !== false,
+    updatedAt: String(s.updatedAt || ''),
+    updatedBy: String(s.updatedBy || '')
+  };
+}
+
+function normalizeSmsPhoneNumber(rawPhone: string): { valid: boolean; normalized: string; error?: string } {
+  const converted = convertBnToEnDigits(String(rawPhone || '').trim());
+  const digits = converted.replace(/\D/g, '');
+  let normalized = '';
+  if (digits.startsWith('8801') && digits.length === 13) {
+    normalized = digits;
+  } else if (digits.startsWith('01') && digits.length === 11) {
+    normalized = `88${digits}`;
+  } else if (digits.startsWith('1') && digits.length === 10) {
+    normalized = `880${digits}`;
+  } else if (/^8801[3-9]\d{8}/.test(digits)) {
+    normalized = digits.slice(0, 13);
+  }
+  if (!/^8801[3-9]\d{8}$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'Please enter a valid Bangladesh mobile number (e.g. 017XXXXXXXX or 88017XXXXXXXX).'
+    };
+  }
+  return { valid: true, normalized };
+}
+
+function detectSmsMessageType(message: string): 'text' | 'unicode' {
+  return /[^\x00-\x7F]/.test(message) ? 'unicode' : 'text';
+}
+
+function parseMramGatewayResponse(rawText: string): {
+  ok: boolean;
+  shootId: string;
+  errorCode: string;
+  errorMessage: string;
+} {
+  const text = String(rawText || '').trim();
+  if (!text) {
+    return { ok: false, shootId: '', errorCode: '', errorMessage: 'Empty response from SMS gateway' };
+  }
+
+  if (/sms\s*submitted/i.test(text)) {
+    const idMatch = text.match(/ID\s*[-:]\s*([A-Za-z0-9._-]+)/i);
+    return {
+      ok: true,
+      shootId: idMatch ? idMatch[1] : '',
+      errorCode: '',
+      errorMessage: ''
+    };
+  }
+
+  const codeMatch = text.match(/\b(10(?:0[2-9]|1[0-9]))\b/);
+  if (codeMatch) {
+    const code = codeMatch[1];
+    return {
+      ok: false,
+      shootId: '',
+      errorCode: code,
+      errorMessage: MRAM_ERROR_CODES[code] || `SMS Gateway Error (${code}): ${text}`
+    };
+  }
+
+  return {
+    ok: false,
+    shootId: '',
+    errorCode: '',
+    errorMessage: text.slice(0, 220)
+  };
+}
+
+async function getSmsSettingsFromDb(): Promise<typeof DEFAULT_SMS_SETTINGS> {
+  let settings = (localData as any).smsSettings || DEFAULT_SMS_SETTINGS;
+  if (isMySqlActive && mysqlPool) {
+    try {
+      const [rows]: any = await mysqlPool.execute(
+        'SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1',
+        ['sms_settings']
+      );
+      if (Array.isArray(rows) && rows[0]?.setting_value) {
+        const parsed = JSON.parse(rows[0].setting_value);
+        settings = { ...DEFAULT_SMS_SETTINGS, ...parsed };
+      }
+    } catch {}
+  }
+  return settings;
+}
+
+async function saveSmsSettingsToDb(settings: any): Promise<void> {
+  if (isMySqlActive && mysqlPool) {
+    const conn = await mysqlPool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        'INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)',
+        ['sms_settings', JSON.stringify(settings)]
+      );
+      const nextVer = await bumpDataVersionInTx(conn);
+      await conn.commit();
+      serverDataVersion = nextVer;
+    } catch (err) {
+      try { await conn.rollback(); } catch {}
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } else {
+    bumpLocalDataVersion();
+  }
+  (localData as any).smsSettings = settings;
+  saveLocalDb();
+}
+
+async function getSmsTemplatesFromDb(): Promise<any[]> {
+  let templates = (localData as any).smsTemplates;
+  if (!Array.isArray(templates) || templates.length === 0) {
+    templates = DEFAULT_SMS_TEMPLATES;
+  }
+  if (isMySqlActive && mysqlPool) {
+    try {
+      const [rows]: any = await mysqlPool.execute(
+        'SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1',
+        ['sms_templates']
+      );
+      if (Array.isArray(rows) && rows[0]?.setting_value) {
+        const parsed = JSON.parse(rows[0].setting_value);
+        if (Array.isArray(parsed)) templates = parsed;
+      }
+    } catch {}
+  }
+  return templates;
+}
+
+async function saveSmsTemplatesToDb(templates: any[]): Promise<void> {
+  if (isMySqlActive && mysqlPool) {
+    const conn = await mysqlPool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        'INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)',
+        ['sms_templates', JSON.stringify(templates)]
+      );
+      const nextVer = await bumpDataVersionInTx(conn);
+      await conn.commit();
+      serverDataVersion = nextVer;
+    } catch (err) {
+      try { await conn.rollback(); } catch {}
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } else {
+    bumpLocalDataVersion();
+  }
+  (localData as any).smsTemplates = templates;
+  saveLocalDb();
+}
+
+async function insertSmsLogEntry(entry: any): Promise<void> {
+  if (isMySqlActive && mysqlPool) {
+    try {
+      await mysqlPool.execute(
+        `INSERT INTO sms_logs (
+          id, patientId, patientName, phone, normalizedPhone, message, type, label,
+          templateId, templateName, status, isTest, shootId, gatewayResponse,
+          errorCode, errorMessage, sentByName, sentByUsername, sentByRole, sentAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          entry.id,
+          clampString(entry.patientId || '', 64),
+          clampString(entry.patientName || '', 190),
+          clampString(entry.phone || '', 64),
+          clampString(entry.normalizedPhone || '', 64),
+          String(entry.message || ''),
+          clampString(entry.type || 'text', 16),
+          clampString(entry.label || 'transactional', 32),
+          clampString(entry.templateId || '', 64),
+          clampString(entry.templateName || '', 128),
+          clampString(entry.status || 'failed', 16),
+          entry.isTest ? 1 : 0,
+          clampString(entry.shootId || '', 128),
+          String(entry.gatewayResponse || ''),
+          clampString(entry.errorCode || '', 32),
+          clampString(entry.errorMessage || '', 250),
+          clampString(entry.sentByName || '', 128),
+          clampString(entry.sentByUsername || '', 128),
+          clampString(entry.sentByRole || '', 64),
+          clampString(entry.sentAt || new Date().toISOString(), 64)
+        ]
+      );
+    } catch (err) {
+      console.error('Failed to insert SMS log into MySQL:', err);
+    }
+  }
+
+  if (!Array.isArray((localData as any).smsLogs)) {
+    (localData as any).smsLogs = [];
+  }
+  (localData as any).smsLogs.unshift(entry);
+  if ((localData as any).smsLogs.length > 1000) {
+    (localData as any).smsLogs = (localData as any).smsLogs.slice(0, 1000);
+  }
+  saveLocalDb();
+}
+
+async function dispatchMramSms(params: {
+  apiKey: string;
+  senderId: string;
+  contacts: string;
+  message: string;
+  label: 'transactional' | 'promotional';
+}): Promise<{
+  ok: boolean;
+  type: 'text' | 'unicode';
+  shootId: string;
+  errorCode: string;
+  errorMessage: string;
+  rawResponse: string;
+}> {
+  const smsType = detectSmsMessageType(params.message);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const form = new URLSearchParams({
+      api_key: params.apiKey,
+      type: smsType,
+      contacts: params.contacts,
+      senderid: params.senderId,
+      msg: params.message,
+      label: params.label
+    });
+
+    const resp = await fetch('https://msg.mram.com.bd/smsapi', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+      },
+      body: form.toString(),
+      signal: controller.signal
+    });
+
+    const rawText = (await resp.text()).trim();
+    const parsed = parseMramGatewayResponse(rawText);
+    if (!resp.ok && parsed.ok) {
+      return {
+        ok: false,
+        type: smsType,
+        shootId: '',
+        errorCode: String(resp.status),
+        errorMessage: `HTTP ${resp.status}: ${rawText}`,
+        rawResponse: rawText
+      };
+    }
+
+    return {
+      ok: parsed.ok && resp.ok,
+      type: smsType,
+      shootId: parsed.shootId,
+      errorCode: parsed.errorCode || (!resp.ok ? String(resp.status) : ''),
+      errorMessage: parsed.errorMessage,
+      rawResponse: rawText
+    };
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError';
+    return {
+      ok: false,
+      type: smsType,
+      shootId: '',
+      errorCode: 'NETWORK',
+      errorMessage: isAbort
+        ? 'SMS gateway request timed out after 15 seconds'
+        : (err?.message || 'Failed to reach msg.mram.com.bd gateway'),
+      rawResponse: ''
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+app.get('/api/sms/config', authenticateToken, requireRole('System Admin'), async (_req, res) => {
+  try {
+    const [settings, templates] = await Promise.all([
+      getSmsSettingsFromDb(),
+      getSmsTemplatesFromDb()
+    ]);
+    res.json({
+      settings: toPublicSmsSettings(settings),
+      templates
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load SMS configuration' });
+  }
+});
+
+app.post('/api/sms/config', authenticateToken, requireRole('System Admin'), async (req, res) => {
+  try {
+    const existing = await getSmsSettingsFromDb();
+    const { apiKey, clearApiKey, senderId, defaultLabel, enabled } = req.body || {};
+    const authUser = (req as any).user || {};
+
+    let nextApiKey = existing.apiKey || '';
+    if (clearApiKey === true) {
+      nextApiKey = '';
+    } else if (typeof apiKey === 'string' && apiKey.trim() && !apiKey.includes('••••')) {
+      nextApiKey = apiKey.trim();
+    }
+
+    const updated = {
+      apiKey: nextApiKey,
+      senderId: typeof senderId === 'string' ? senderId.trim() : (existing.senderId || ''),
+      defaultLabel: defaultLabel === 'promotional' ? 'promotional' : 'transactional',
+      enabled: enabled !== undefined ? Boolean(enabled) : existing.enabled !== false,
+      updatedAt: new Date().toISOString(),
+      updatedBy: String(authUser.name || authUser.username || '')
+    };
+
+    await saveSmsSettingsToDb(updated);
+    res.json({
+      success: true,
+      settings: toPublicSmsSettings(updated)
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to save SMS configuration' });
+  }
+});
+
+app.get('/api/sms/templates', authenticateToken, requireRole('System Admin', 'Call Center'), async (_req, res) => {
+  try {
+    const [settings, templates] = await Promise.all([
+      getSmsSettingsFromDb(),
+      getSmsTemplatesFromDb()
+    ]);
+    const configured = Boolean(
+      settings.enabled !== false &&
+      String(settings.apiKey || '').trim() &&
+      String(settings.senderId || '').trim()
+    );
+    res.json({
+      templates,
+      gatewayConfigured: configured,
+      senderId: settings.senderId || '',
+      defaultLabel: settings.defaultLabel === 'promotional' ? 'promotional' : 'transactional'
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load SMS templates' });
+  }
+});
+
+app.post('/api/sms/templates', authenticateToken, requireRole('System Admin'), async (req, res) => {
+  try {
+    const rawTemplates = req.body?.templates;
+    if (!Array.isArray(rawTemplates)) {
+      return res.status(400).json({ error: 'Invalid templates payload' });
+    }
+    const cleaned = rawTemplates
+      .filter((t: any) => t && String(t.name || '').trim() && String(t.body || '').trim())
+      .map((t: any) => ({
+        id: String(t.id || makeUniqueId()).trim(),
+        name: clampString(String(t.name).trim(), 100),
+        body: String(t.body).trim(),
+        label: t.label === 'promotional' ? 'promotional' : 'transactional',
+        updatedAt: new Date().toISOString()
+      }));
+
+    await saveSmsTemplatesToDb(cleaned);
+    res.json({ success: true, templates: cleaned });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to save SMS templates' });
+  }
+});
+
+app.get('/api/sms/balance', authenticateToken, requireRole('System Admin'), async (_req, res) => {
+  const settings = await getSmsSettingsFromDb();
+  const apiKey = String(settings.apiKey || '').trim();
+  if (!apiKey) {
+    return res.status(400).json({ error: 'Please save your SMS API Key first before checking balance.' });
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const resp = await fetch(
+      `https://msg.mram.com.bd/miscapi/${encodeURIComponent(apiKey)}/getBalance`,
+      { signal: controller.signal }
+    );
+    const rawText = (await resp.text()).trim();
+    const parsedErr = parseMramGatewayResponse(rawText);
+    if (!resp.ok || (!/balance|bdt|tk|credit|\d/i.test(rawText) && parsedErr.errorCode)) {
+      return res.status(400).json({
+        error: parsedErr.errorMessage || rawText || 'Failed to retrieve balance'
+      });
+    }
+    res.json({ balanceText: rawText });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Could not connect to SMS balance API' });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
+app.post('/api/sms/test', authenticateToken, requireRole('System Admin'), async (req, res) => {
+  const { phone, message, label } = req.body || {};
+  const cleanMsg = String(message || '').trim();
+  if (!cleanMsg) {
+    return res.status(400).json({ error: 'Test SMS message body cannot be empty.' });
+  }
+
+  const phoneCheck = normalizeSmsPhoneNumber(phone);
+  if (!phoneCheck.valid) {
+    return res.status(400).json({ error: phoneCheck.error || 'Invalid mobile number' });
+  }
+
+  const settings = await getSmsSettingsFromDb();
+  const apiKey = String(settings.apiKey || '').trim();
+  const senderId = String(settings.senderId || '').trim();
+  if (!apiKey || !senderId) {
+    return res.status(400).json({
+      error: 'SMS Gateway is not configured. Please enter and save both API Key and Approved Sender ID first.'
+    });
+  }
+
+  const effectiveLabel: 'transactional' | 'promotional' =
+    label === 'promotional' || label === 'transactional'
+      ? label
+      : (settings.defaultLabel === 'promotional' ? 'promotional' : 'transactional');
+
+  const authUser = (req as any).user || {};
+  const result = await dispatchMramSms({
+    apiKey,
+    senderId,
+    contacts: phoneCheck.normalized,
+    message: cleanMsg,
+    label: effectiveLabel
+  });
+
+  const logEntry = {
+    id: makeUniqueId(),
+    patientId: '',
+    patientName: 'Test SMS',
+    phone: String(phone || '').trim(),
+    normalizedPhone: phoneCheck.normalized,
+    message: cleanMsg,
+    type: result.type,
+    label: effectiveLabel,
+    templateId: '',
+    templateName: 'Test SMS',
+    status: result.ok ? 'sent' : 'failed',
+    isTest: true,
+    shootId: result.shootId,
+    gatewayResponse: result.rawResponse,
+    errorCode: result.errorCode,
+    errorMessage: result.ok ? '' : result.errorMessage,
+    sentByName: String(authUser.name || authUser.username || 'Admin').trim(),
+    sentByUsername: String(authUser.username || '').trim(),
+    sentByRole: String(authUser.role || '').trim(),
+    sentAt: new Date().toISOString()
+  };
+
+  await insertSmsLogEntry(logEntry);
+
+  if (!result.ok) {
+    return res.status(400).json({
+      success: false,
+      error: result.errorMessage || 'SMS gateway rejected test SMS',
+      log: logEntry
+    });
+  }
+
+  res.json({
+    success: true,
+    log: logEntry
+  });
+});
+
+app.post('/api/sms/send', authenticateToken, requireRole('System Admin', 'Call Center'), async (req, res) => {
+  const { patientId, phone, message, templateId, templateName, label } = req.body || {};
+  const cleanPatientId = String(patientId || '').trim();
+  const cleanMsg = String(message || '').trim();
+
+  if (!cleanMsg) {
+    return res.status(400).json({ error: 'SMS message cannot be empty.' });
+  }
+
+  let patient: any = null;
+  if (cleanPatientId) {
+    if (isMySqlActive && mysqlPool) {
+      try {
+        const [rows]: any = await mysqlPool.execute('SELECT * FROM patients WHERE id = ? LIMIT 1', [cleanPatientId]);
+        if (Array.isArray(rows) && rows.length > 0) {
+          patient = formatPatientRow(rows[0]);
+        }
+      } catch {}
+    }
+    if (!patient) {
+      patient = localData.patients.find((x: any) => x && x.id === cleanPatientId) || null;
+    }
+    if (!patient || patient.entrySource !== 'crm') {
+      return res.status(404).json({ error: 'CRM patient record not found.' });
+    }
+  }
+
+  const targetPhoneRaw = String(phone || patient?.phone || '').trim();
+  const phoneCheck = normalizeSmsPhoneNumber(targetPhoneRaw);
+  if (!phoneCheck.valid) {
+    return res.status(400).json({ error: phoneCheck.error || 'Invalid patient phone number.' });
+  }
+
+  const settings = await getSmsSettingsFromDb();
+  if (settings.enabled === false) {
+    return res.status(400).json({ error: 'SMS sending is currently disabled in Hospital Settings.' });
+  }
+  const apiKey = String(settings.apiKey || '').trim();
+  const senderId = String(settings.senderId || '').trim();
+  if (!apiKey || !senderId) {
+    return res.status(400).json({
+      error: 'SMS Gateway is not configured yet. Ask System Admin to configure API Key & Sender ID in Settings.'
+    });
+  }
+
+  const effectiveLabel: 'transactional' | 'promotional' =
+    label === 'promotional' || label === 'transactional'
+      ? label
+      : (settings.defaultLabel === 'promotional' ? 'promotional' : 'transactional');
+
+  const authUser = (req as any).user || {};
+  const result = await dispatchMramSms({
+    apiKey,
+    senderId,
+    contacts: phoneCheck.normalized,
+    message: cleanMsg,
+    label: effectiveLabel
+  });
+
+  const logEntry = {
+    id: makeUniqueId(),
+    patientId: patient?.id || cleanPatientId || '',
+    patientName: patient?.name || '',
+    phone: targetPhoneRaw,
+    normalizedPhone: phoneCheck.normalized,
+    message: cleanMsg,
+    type: result.type,
+    label: effectiveLabel,
+    templateId: String(templateId || '').trim(),
+    templateName: String(templateName || '').trim(),
+    status: result.ok ? 'sent' : 'failed',
+    isTest: false,
+    shootId: result.shootId,
+    gatewayResponse: result.rawResponse,
+    errorCode: result.errorCode,
+    errorMessage: result.ok ? '' : result.errorMessage,
+    sentByName: String(authUser.name || authUser.username || 'Staff').trim(),
+    sentByUsername: String(authUser.username || '').trim(),
+    sentByRole: String(authUser.role || '').trim(),
+    sentAt: new Date().toISOString()
+  };
+
+  await insertSmsLogEntry(logEntry);
+
+  if (!result.ok) {
+    return res.status(400).json({
+      success: false,
+      error: result.errorMessage || 'SMS sending failed',
+      log: logEntry
+    });
+  }
+
+  res.json({
+    success: true,
+    log: logEntry
+  });
+});
+
+app.get('/api/sms/logs', authenticateToken, requireRole('System Admin', 'Call Center'), async (req, res) => {
+  const patientId = req.query.patientId ? String(req.query.patientId).trim() : '';
+  const parsedLimit = req.query.limit ? parseInt(String(req.query.limit), 10) : 150;
+  const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 150;
+
+  if (isMySqlActive && mysqlPool) {
+    try {
+      const sql = patientId
+        ? 'SELECT * FROM sms_logs WHERE patientId = ? ORDER BY sentAt DESC LIMIT ?'
+        : 'SELECT * FROM sms_logs ORDER BY sentAt DESC LIMIT ?';
+      const params = patientId ? [patientId, limit] : [limit];
+      const [rows]: any = await mysqlPool.query(sql, params);
+      const formatted = (Array.isArray(rows) ? rows : []).map((r: any) => ({
+        ...r,
+        isTest: r.isTest === 1 || r.isTest === true || r.isTest === '1'
+      }));
+      return res.json({ logs: formatted });
+    } catch (err) {
+      console.error('Error querying sms_logs from MySQL:', err);
+    }
+  }
+
+  const allLocal = Array.isArray((localData as any).smsLogs) ? (localData as any).smsLogs : [];
+  const filtered = patientId
+    ? allLocal.filter((l: any) => l && l.patientId === patientId)
+    : allLocal;
+  res.json({ logs: filtered.slice(0, limit) });
+});
+
+app.get('/api/sms/dlr/:shootId', authenticateToken, requireRole('System Admin', 'Call Center'), async (req, res) => {
+  const shootId = String(req.params.shootId || '').trim();
+  if (!shootId) {
+    return res.status(400).json({ error: 'SMS Shoot ID is required' });
+  }
+  const settings = await getSmsSettingsFromDb();
+  const apiKey = String(settings.apiKey || '').trim();
+  if (!apiKey) {
+    return res.status(400).json({ error: 'SMS API Key is not configured.' });
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const resp = await fetch(
+      `https://msg.mram.com.bd/miscapi/${encodeURIComponent(apiKey)}/getDLR/${encodeURIComponent(shootId)}`,
+      { signal: controller.signal }
+    );
+    const rawText = (await resp.text()).trim();
+    let parsed: any = rawText;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {}
+    res.json({ shootId, raw: rawText, data: parsed });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || 'Failed to fetch delivery report' });
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
 // 7. System Admin Clear Demo Data API
 app.post('/api/admin/clear-demo-data', authenticateToken, requireRole('System Admin'), async (req, res) => {
   try {
@@ -5557,7 +6441,16 @@ async function startServer() {
   const httpServer = http.createServer(app);
   let viteServer: any = null;
 
-  if (process.env.NODE_ENV !== 'production') {
+  const isDistServer = Boolean(
+    process.argv[1]?.replace(/\\/g, '/').endsWith('dist/server.cjs')
+  );
+  const distPath = path.join(process.cwd(), 'dist');
+  const useStaticDist =
+    process.env.NODE_ENV === 'production' ||
+    (isDistServer && fs.existsSync(path.join(distPath, 'index.html')));
+
+  if (!useStaticDist) {
+    const { createServer: createViteServer } = await import('vite');
     const isHmrDisabled = process.env.DISABLE_HMR === 'true';
     viteServer = await createViteServer({
       server: { 
@@ -5569,7 +6462,6 @@ async function startServer() {
     });
     app.use(viteServer.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

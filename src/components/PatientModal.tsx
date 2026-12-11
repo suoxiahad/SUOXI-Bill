@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   UserPlus,
@@ -22,9 +22,17 @@ import {
   User as AppUser,
   BOOKING_METHOD_OPTIONS,
   PATIENT_FOLLOW_UP_OPTIONS,
-  SOFTWARE_ENTRY_OPTIONS
+  SOFTWARE_ENTRY_OPTIONS,
+  DISEASE_OPTIONS
 } from '../types';
 import { makeUniqueId } from '../utils/id';
+import {
+  BD_DISTRICT_OPTIONS,
+  getUpazilaOptionsForDistrict,
+  buildPatientAddress,
+  parsePatientAddress
+} from '../utils/bdLocations';
+import { SearchableSelect, SearchableSelectOption } from './SearchableSelect';
 
 interface PatientModalProps {
   isOpen: boolean;
@@ -92,7 +100,9 @@ export const PatientModal: React.FC<PatientModalProps> = ({
   const [phone, setPhone] = useState('');
   const [age, setAge] = useState('');
   const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>('Male');
-  const [address, setAddress] = useState('');
+  const [selectedDistrict, setSelectedDistrict] = useState('');
+  const [selectedUpazila, setSelectedUpazila] = useState('');
+  const [addressDetail, setAddressDetail] = useState('');
   const [doctorName, setDoctorName] = useState('Dr. S.M. Shahidul Islam PhD');
   const [appointmentDate, setAppointmentDate] = useState(todayStr);
   const [appointmentTime, setAppointmentTime] = useState(getCurrentTime24);
@@ -105,6 +115,47 @@ export const PatientModal: React.FC<PatientModalProps> = ({
   const [isEd, setIsEd] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const districtSelectOptions = useMemo<SearchableSelectOption[]>(
+    () => BD_DISTRICT_OPTIONS.map((d) => ({ value: d.name, label: d.label })),
+    []
+  );
+
+  const upazilaSelectOptions = useMemo<SearchableSelectOption[]>(() => {
+    const list = getUpazilaOptionsForDistrict(selectedDistrict);
+    const hasDhakaCity = list.some((u) => u.group === 'city');
+    return list.map((u) => ({
+      value: u.value,
+      label: u.label,
+      group: hasDhakaCity
+        ? u.group === 'city'
+          ? 'Dhaka City Areas'
+          : 'Dhaka Upazilas'
+        : undefined
+    }));
+  }, [selectedDistrict]);
+
+  const combinedAddressPreview = useMemo(
+    () =>
+      buildPatientAddress({
+        district: selectedDistrict,
+        upazila: selectedUpazila,
+        detail: addressDetail
+      }),
+    [selectedDistrict, selectedUpazila, addressDetail]
+  );
+
+  const diseaseSelectOptions = useMemo<SearchableSelectOption[]>(() => {
+    const base: SearchableSelectOption[] = DISEASE_OPTIONS.map((d) => ({ value: d, label: d }));
+    const current = notes.trim();
+    if (
+      current &&
+      !DISEASE_OPTIONS.some((d) => d.toLowerCase() === current.toLowerCase())
+    ) {
+      return [{ value: current, label: current }, ...base];
+    }
+    return base;
+  }, [notes]);
+
   useEffect(() => {
     if (!isOpen) return;
     setFormError(null);
@@ -113,7 +164,10 @@ export const PatientModal: React.FC<PatientModalProps> = ({
       setPhone(patientToEdit.phone || '');
       setAge(patientToEdit.age !== undefined && patientToEdit.age !== null ? String(patientToEdit.age) : '');
       setGender((patientToEdit.gender as any) || 'Male');
-      setAddress(patientToEdit.address || '');
+      const parsedAddr = parsePatientAddress(patientToEdit.address || '');
+      setSelectedDistrict(parsedAddr.district);
+      setSelectedUpazila(parsedAddr.upazila);
+      setAddressDetail(parsedAddr.detail);
       setDoctorName(patientToEdit.doctorName || 'Dr. S.M. Shahidul Islam PhD');
       setAppointmentDate(patientToEdit.appointmentDate || todayStr);
       setAppointmentTime(parseTimeTo24(patientToEdit.appointmentTime));
@@ -121,7 +175,11 @@ export const PatientModal: React.FC<PatientModalProps> = ({
       setBookingMethod(patientToEdit.bookingMethod || '');
       setPatientFollowUp(patientToEdit.patientFollowUp || '');
       setSoftwareEntry(patientToEdit.softwareEntry || '');
-      setNotes(patientToEdit.remark || patientToEdit.notes || '');
+      const existingDiseaseRaw = (patientToEdit.remark || patientToEdit.notes || '').trim();
+      const matchedDisease = DISEASE_OPTIONS.find(
+        (d) => d.toLowerCase() === existingDiseaseRaw.toLowerCase()
+      );
+      setNotes(matchedDisease || existingDiseaseRaw);
       setIsInstant(Boolean(patientToEdit.isInstant));
       setIsEd(Boolean(patientToEdit.isEd));
     } else {
@@ -129,7 +187,9 @@ export const PatientModal: React.FC<PatientModalProps> = ({
       setPhone('');
       setAge('');
       setGender('Male');
-      setAddress('');
+      setSelectedDistrict('');
+      setSelectedUpazila('');
+      setAddressDetail('');
       setDoctorName('Dr. S.M. Shahidul Islam PhD');
       setAppointmentDate(todayStr);
       setAppointmentTime(getCurrentTime24());
@@ -172,7 +232,7 @@ export const PatientModal: React.FC<PatientModalProps> = ({
       age: age ? Number(age) : '',
       gender,
       profession: !isInstantMode ? (patientToEdit?.profession || '') : '',
-      address: address.trim(),
+      address: combinedAddressPreview,
       doctorName: doctorName.trim() || 'Dr. S.M. Shahidul Islam PhD',
       appointmentDate: nextApptDate,
       appointmentTime: isInstantMode
@@ -447,31 +507,76 @@ export const PatientModal: React.FC<PatientModalProps> = ({
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase mb-1 flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Patient Address / Location</span>
-            </label>
-            <input
-              type="text"
-              placeholder="e.g. Dhanmondi, Dhaka"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-            />
+          <div className="space-y-2.5 p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="text-xs font-bold text-slate-700 uppercase flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Patient Address / Location</span>
+              </label>
+              {combinedAddressPreview && (
+                <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                  {combinedAddressPreview}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  District
+                </label>
+                <SearchableSelect
+                  options={districtSelectOptions}
+                  value={selectedDistrict}
+                  onChange={(nextDistrict) => {
+                    setSelectedDistrict(nextDistrict);
+                    setSelectedUpazila('');
+                  }}
+                  placeholder="Select District"
+                  searchPlaceholder="Search district..."
+                  emptyMessage="No district found"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Upazila / Area
+                </label>
+                <SearchableSelect
+                  options={upazilaSelectOptions}
+                  value={selectedUpazila}
+                  disabled={!selectedDistrict}
+                  onChange={(nextUpazila) => setSelectedUpazila(nextUpazila)}
+                  placeholder={selectedDistrict ? 'Select Upazila / Area' : 'Select District first'}
+                  searchPlaceholder="Search upazila / area..."
+                  emptyMessage="No upazila / area found"
+                />
+              </div>
+            </div>
+
+            <div>
+              <input
+                type="text"
+                placeholder="Road / House / Village (Optional - e.g. House 12, Road 5)"
+                value={addressDetail}
+                onChange={(e) => setAddressDetail(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none text-slate-700"
+              />
+            </div>
           </div>
 
           <div>
             <label className="block text-xs font-bold text-slate-700 uppercase mb-1 flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{isInstantMode ? 'Remark (Disease / Clinical Notes)' : 'Disease / Clinical Notes'}</span>
+              <span>Disease Name</span>
             </label>
-            <textarea
-              rows={2}
-              placeholder="e.g. Back pain, Sciatica, Stroke Rehabilitation..."
+            <SearchableSelect
+              options={diseaseSelectOptions}
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              onChange={(nextDisease) => setNotes(nextDisease)}
+              placeholder="Select Disease Name"
+              searchPlaceholder="Search disease..."
+              emptyMessage="No matching disease found"
             />
           </div>
 

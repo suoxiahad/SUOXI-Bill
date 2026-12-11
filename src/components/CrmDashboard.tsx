@@ -14,17 +14,37 @@ import {
   MonitorCheck,
   ArrowRightCircle,
   Users,
-  Lock
+  Lock,
+  History,
+  X,
+  ArrowRight,
+  UserCheck,
+  MessageSquareText,
+  Send,
+  AlertCircle,
+  Copy,
+  Check
 } from 'lucide-react';
 import {
   Patient,
   User as AppUser,
+  CrmEditHistoryEntry,
+  SmsTemplate,
+  SmsLogEntry,
   BOOKING_METHOD_OPTIONS,
   PATIENT_FOLLOW_UP_OPTIONS,
   SOFTWARE_ENTRY_OPTIONS,
   isPatientCrmEntry
 } from '../types';
-import { PatientCountsResponse, addOrUpdatePatientApi } from '../utils/storage';
+import {
+  PatientCountsResponse,
+  addOrUpdatePatientApi,
+  fetchCrmEditHistoryApi,
+  fetchSmsTemplatesApi,
+  sendPatientSmsApi,
+  fetchSmsLogsApi,
+  fetchSmsDlrApi
+} from '../utils/storage';
 import { matchPatient } from '../utils/searchHelper';
 const formatDateDisplay = (dateStr?: string) => {
   if (!dateStr) return 'N/A';
@@ -38,6 +58,48 @@ const formatDateDisplay = (dateStr?: string) => {
   } catch {
     return dateStr;
   }
+};
+
+const formatDateTimeDisplay = (isoStr?: string) => {
+  if (!isoStr) return 'N/A';
+  try {
+    const dateObj = new Date(isoStr);
+    if (Number.isNaN(dateObj.getTime())) return isoStr;
+    const datePart = dateObj.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
+    const timePart = dateObj.toLocaleTimeString('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
+    return `${datePart}, ${timePart}`;
+  } catch {
+    return isoStr;
+  }
+};
+
+const getSmsMetrics = (text: string) => {
+  const isUnicode = /[^\x00-\x7F]/.test(text);
+  const length = text.length;
+  const singleLimit = isUnicode ? 70 : 160;
+  const multiLimit = isUnicode ? 67 : 153;
+  const segments = length === 0 ? 0 : length <= singleLimit ? 1 : Math.ceil(length / multiLimit);
+  return { isUnicode, length, segments };
+};
+
+const fillSmsTemplatePlaceholders = (body: string, patient: Patient, serialLabel?: string | number) => {
+  const formattedDate = patient.appointmentDate ? formatDateDisplay(patient.appointmentDate) : '';
+  return String(body || '')
+    .replace(/\{name\}/gi, patient.name || '')
+    .replace(/\{phone\}/gi, patient.phone || '')
+    .replace(/\{date\}/gi, formattedDate)
+    .replace(/\{time\}/gi, patient.appointmentTime || '')
+    .replace(/\{doctor\}/gi, patient.doctorName || '')
+    .replace(/\{hn\}/gi, patient.hnNumber || '')
+    .replace(/\{serial\}/gi, String(serialLabel ?? patient.serialNo ?? ''));
 };
 
 interface CrmDashboardProps {
@@ -100,6 +162,33 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
   const [editingHnValue, setEditingHnValue] = useState('');
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyResetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [historyModalPatient, setHistoryModalPatient] = useState<Patient | null>(null);
+  const [historyEntries, setHistoryEntries] = useState<CrmEditHistoryEntry[]>([]);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
+  const [historyFieldFilter, setHistoryFieldFilter] = useState<string>('all');
+
+  // Send SMS modal & logs state
+  const [smsTemplates, setSmsTemplates] = useState<SmsTemplate[]>([]);
+  const [smsGatewayConfigured, setSmsGatewayConfigured] = useState<boolean>(true);
+  const [smsModalPatient, setSmsModalPatient] = useState<Patient | null>(null);
+  const [smsPhone, setSmsPhone] = useState('');
+  const [smsTemplateId, setSmsTemplateId] = useState('');
+  const [smsMessage, setSmsMessage] = useState('');
+  const [smsLabel, setSmsLabel] = useState<'transactional' | 'promotional'>('transactional');
+  const [isSendingSms, setIsSendingSms] = useState(false);
+  const [smsFeedback, setSmsFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [patientSmsLogs, setPatientSmsLogs] = useState<SmsLogEntry[]>([]);
+  const [isLoadingPatientSmsLogs, setIsLoadingPatientSmsLogs] = useState(false);
+
+  // Global SMS logs modal
+  const [isAllSmsLogsOpen, setIsAllSmsLogsOpen] = useState(false);
+  const [allSmsLogs, setAllSmsLogs] = useState<SmsLogEntry[]>([]);
+  const [isLoadingAllSmsLogs, setIsLoadingAllSmsLogs] = useState(false);
+  const [smsLogsSearch, setSmsLogsSearch] = useState('');
+  const [dlrStatusMap, setDlrStatusMap] = useState<Record<string, string>>({});
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -293,6 +382,72 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
     setTimeout(() => setToast(null), 4000);
   };
 
+  const handleCopyField = async (key: string, rawValue?: string | number | null) => {
+    const value = rawValue === undefined || rawValue === null ? '' : String(rawValue).trim();
+    if (!value) return;
+
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.top = '-9999px';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setCopiedKey(key);
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = setTimeout(() => {
+        setCopiedKey(prev => (prev === key ? null : prev));
+      }, 1500);
+    } else {
+      showToast('error', 'Failed to copy text');
+    }
+  };
+
+  const renderCopyButton = (key: string, rawValue?: string | number | null, label?: string) => {
+    const value = rawValue === undefined || rawValue === null ? '' : String(rawValue).trim();
+    if (!value) return null;
+    const isCopied = copiedKey === key;
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          handleCopyField(key, value);
+        }}
+        title={isCopied ? 'Copied!' : `Copy ${label || 'value'}`}
+        aria-label={isCopied ? 'Copied!' : `Copy ${label || 'value'}`}
+        className={`inline-flex items-center justify-center p-1 rounded border transition shrink-0 cursor-pointer ${
+          isCopied
+            ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+            : 'bg-slate-50 hover:bg-slate-100 border-slate-200 hover:border-slate-300 text-slate-400 hover:text-slate-700'
+        }`}
+      >
+        {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+      </button>
+    );
+  };
+
   const handleInlineFieldUpdate = async (
     patient: Patient,
     patch: Partial<Patient>,
@@ -350,6 +505,166 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
       trimmed ? `${patient.name} HN Number saved (${trimmed}).` : `${patient.name} HN Number cleared.`
     );
   };
+
+  const handleOpenHistoryModal = async (patient: Patient) => {
+    setHistoryModalPatient(patient);
+    setHistoryFieldFilter('all');
+    const localEntries = Array.isArray(patient.crmEditHistory) ? patient.crmEditHistory : [];
+    setHistoryEntries(localEntries);
+    setIsHistoryLoading(true);
+    try {
+      const res = await fetchCrmEditHistoryApi(patient.id);
+      setHistoryEntries(res.history);
+      if (res.fromServer) {
+        onUpdatePatient({ ...patient, crmEditHistory: res.history });
+      }
+    } finally {
+      setIsHistoryLoading(false);
+    }
+  };
+
+  const historyAvailableFields = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of historyEntries) {
+      if (!entry || !Array.isArray(entry.changes)) continue;
+      for (const ch of entry.changes) {
+        if (ch && ch.field && ch.label) {
+          map.set(ch.field, ch.label);
+        }
+      }
+    }
+    return Array.from(map.entries()).map(([field, label]) => ({ field, label }));
+  }, [historyEntries]);
+
+  const filteredHistoryEntries = useMemo(() => {
+    if (historyFieldFilter === 'all') return historyEntries;
+    return historyEntries
+      .map(entry => ({
+        ...entry,
+        changes: (entry.changes || []).filter(ch => ch.field === historyFieldFilter)
+      }))
+      .filter(entry => entry.changes.length > 0);
+  }, [historyEntries, historyFieldFilter]);
+
+  const handleOpenSendSmsModal = async (patient: Patient) => {
+    setSmsModalPatient(patient);
+    setSmsPhone(patient.phone || '');
+    setSmsTemplateId('');
+    setSmsMessage('');
+    setSmsFeedback(null);
+    setPatientSmsLogs([]);
+    setIsLoadingPatientSmsLogs(true);
+
+    try {
+      const [tplRes, logsRes] = await Promise.all([
+        fetchSmsTemplatesApi(),
+        fetchSmsLogsApi({ patientId: patient.id, limit: 30 })
+      ]);
+      setSmsTemplates(tplRes.templates || []);
+      setSmsGatewayConfigured(tplRes.gatewayConfigured);
+      setSmsLabel(tplRes.defaultLabel || 'transactional');
+      if (tplRes.templates && tplRes.templates.length > 0) {
+        const firstTpl = tplRes.templates[0];
+        setSmsTemplateId(firstTpl.id);
+        setSmsMessage(fillSmsTemplatePlaceholders(firstTpl.body, patient, perDateSerialMap.get(patient.id)));
+        if (firstTpl.label) setSmsLabel(firstTpl.label);
+      }
+      setPatientSmsLogs(logsRes.logs || []);
+    } catch (err: any) {
+      setSmsFeedback({ type: 'error', text: err?.message || 'Could not load SMS templates or logs' });
+    } finally {
+      setIsLoadingPatientSmsLogs(false);
+    }
+  };
+
+  const handleSelectSmsTemplate = (tplId: string) => {
+    setSmsTemplateId(tplId);
+    if (!smsModalPatient) return;
+    const tpl = smsTemplates.find(t => t.id === tplId);
+    if (tpl) {
+      setSmsMessage(fillSmsTemplatePlaceholders(tpl.body, smsModalPatient, perDateSerialMap.get(smsModalPatient.id)));
+      if (tpl.label) setSmsLabel(tpl.label);
+    }
+  };
+
+  const handleDispatchPatientSms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smsModalPatient) return;
+    setSmsFeedback(null);
+    setIsSendingSms(true);
+    const chosenTpl = smsTemplates.find(t => t.id === smsTemplateId);
+    try {
+      const res = await sendPatientSmsApi({
+        patientId: smsModalPatient.id,
+        phone: smsPhone.trim(),
+        message: smsMessage.trim(),
+        templateId: chosenTpl?.id || '',
+        templateName: chosenTpl?.name || '',
+        label: smsLabel
+      });
+      setPatientSmsLogs(prev => [res.log, ...prev]);
+      setSmsFeedback({
+        type: 'success',
+        text: `SMS sent to ${res.log.normalizedPhone}${res.log.shootId ? ` (ID: ${res.log.shootId})` : ''}.`
+      });
+      showToast('success', `SMS sent to ${smsModalPatient.name} (${res.log.normalizedPhone}).`);
+    } catch (err: any) {
+      setSmsFeedback({
+        type: 'error',
+        text: err?.message || 'Failed to send SMS'
+      });
+      // Reload logs so failed attempt also appears immediately
+      try {
+        const logsRes = await fetchSmsLogsApi({ patientId: smsModalPatient.id, limit: 30 });
+        setPatientSmsLogs(logsRes.logs || []);
+      } catch {}
+    } finally {
+      setIsSendingSms(false);
+    }
+  };
+
+  const handleOpenAllSmsLogs = async () => {
+    setIsAllSmsLogsOpen(true);
+    setSmsLogsSearch('');
+    setIsLoadingAllSmsLogs(true);
+    try {
+      const res = await fetchSmsLogsApi({ limit: 200 });
+      setAllSmsLogs(res.logs || []);
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to load SMS logs');
+    } finally {
+      setIsLoadingAllSmsLogs(false);
+    }
+  };
+
+  const handleCheckSmsDlr = async (shootId: string) => {
+    if (!shootId) return;
+    setDlrStatusMap(prev => ({ ...prev, [shootId]: 'Checking...' }));
+    try {
+      const res = await fetchSmsDlrApi(shootId);
+      const summary = typeof res.data === 'string'
+        ? res.data
+        : Array.isArray(res.data)
+          ? res.data.map((d: any) => `${d.mobile || ''}: ${d.status || d.dlr_status || JSON.stringify(d)}`).join(', ')
+          : JSON.stringify(res.data);
+      setDlrStatusMap(prev => ({ ...prev, [shootId]: summary || res.raw || 'Checked' }));
+    } catch (err: any) {
+      setDlrStatusMap(prev => ({ ...prev, [shootId]: err?.message || 'DLR failed' }));
+    }
+  };
+
+  const filteredAllSmsLogs = useMemo(() => {
+    const q = smsLogsSearch.trim().toLowerCase();
+    if (!q) return allSmsLogs;
+    return allSmsLogs.filter(l =>
+      l.patientName?.toLowerCase().includes(q) ||
+      l.phone?.toLowerCase().includes(q) ||
+      l.normalizedPhone?.toLowerCase().includes(q) ||
+      l.message?.toLowerCase().includes(q) ||
+      l.sentByName?.toLowerCase().includes(q) ||
+      l.shootId?.toLowerCase().includes(q)
+    );
+  }, [allSmsLogs, smsLogsSearch]);
 
   const handleExportCsv = () => {
     const headers = [
@@ -460,6 +775,14 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenAllSmsLogs}
+              className="flex items-center gap-2 px-4 py-2.5 bg-sky-900/70 hover:bg-sky-800 text-sky-100 border border-sky-700/70 rounded-xl text-xs font-bold transition cursor-pointer"
+            >
+              <MessageSquareText className="w-4 h-4 text-sky-300" />
+              <span>SMS Logs</span>
+            </button>
             <button
               type="button"
               onClick={handleExportCsv}
@@ -704,7 +1027,7 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
                     <th className="px-3 py-3 whitespace-nowrap">Entry By</th>
                     <th className="px-3 py-3 whitespace-nowrap">Software Entry</th>
                     <th className="px-3 py-3 whitespace-nowrap min-w-[115px]">HN Number</th>
-                    <th className="px-3 py-3 whitespace-nowrap text-right">Edit</th>
+                    <th className="px-3 py-3 whitespace-nowrap text-right">Edit / History / Send SMS</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -725,7 +1048,10 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
 
                         <td className="px-3 py-2.5 whitespace-nowrap">
                           <div className="flex flex-col gap-0.5">
-                            <span className="font-semibold text-slate-900 text-sm">{p.name}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-slate-900 text-sm">{p.name}</span>
+                              {renderCopyButton(`${p.id}:name`, p.name, 'Patient Name')}
+                            </div>
                             <div className="flex items-center gap-1 flex-wrap">
                               {p.isConfirmed ? (
                                 <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded text-[10px] font-bold">
@@ -755,19 +1081,31 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
                         </td>
 
                         <td className="px-3 py-2.5 font-semibold text-slate-800 whitespace-nowrap">
-                          {p.phone}
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>{p.phone}</span>
+                            {renderCopyButton(`${p.id}:phone`, p.phone, 'Phone Number')}
+                          </div>
                         </td>
 
-                        <td className="px-3 py-2.5 text-slate-700 max-w-[180px] truncate" title={p.remark || p.notes || ''}>
-                          {p.remark || p.notes || '—'}
+                        <td className="px-3 py-2.5 text-slate-700 max-w-[190px]" title={p.remark || p.notes || ''}>
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate">{p.remark || p.notes || '—'}</span>
+                            {renderCopyButton(`${p.id}:disease`, p.remark || p.notes || '', 'Disease')}
+                          </div>
                         </td>
 
                         <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">
-                          {p.age ? `${p.age} Yrs` : '—'}
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>{p.age ? `${p.age} Yrs` : '—'}</span>
+                            {renderCopyButton(`${p.id}:age`, p.age ? String(p.age) : '', 'Age')}
+                          </div>
                         </td>
 
                         <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">
-                          {p.gender || '—'}
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>{p.gender || '—'}</span>
+                            {renderCopyButton(`${p.id}:gender`, p.gender || '', 'Gender')}
+                          </div>
                         </td>
 
                         <td className="px-3 py-2.5 whitespace-nowrap">
@@ -779,8 +1117,11 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
                           </div>
                         </td>
 
-                        <td className="px-3 py-2.5 text-slate-600 max-w-[160px] truncate" title={p.address || ''}>
-                          {p.address || '—'}
+                        <td className="px-3 py-2.5 text-slate-600 max-w-[175px]" title={p.address || ''}>
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate">{p.address || '—'}</span>
+                            {renderCopyButton(`${p.id}:address`, p.address || '', 'Address')}
+                          </div>
                         </td>
 
                         <td className="px-3 py-2.5 whitespace-nowrap">
@@ -872,15 +1213,40 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
                         </td>
 
                         <td className="px-3 py-2.5 whitespace-nowrap text-right">
-                          <button
-                            type="button"
-                            onClick={() => onEditRegistration(p)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-900 border border-slate-300 hover:border-emerald-400 rounded-lg text-[11px] font-bold transition cursor-pointer"
-                            title="Edit full CRM record"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span>Edit</span>
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onEditRegistration(p)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-emerald-100 text-slate-700 hover:text-emerald-900 border border-slate-300 hover:border-emerald-400 rounded-lg text-[11px] font-bold transition cursor-pointer"
+                              title="Edit full CRM record"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenHistoryModal(p)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-800 hover:text-sky-950 border border-sky-200 hover:border-sky-400 rounded-lg text-[11px] font-bold transition cursor-pointer"
+                              title="View edit history (User, Date & Time)"
+                            >
+                              <History className="w-3 h-3" />
+                              <span>History</span>
+                              {Array.isArray(p.crmEditHistory) && p.crmEditHistory.length > 0 && (
+                                <span className="px-1.5 py-0.5 bg-sky-200/80 text-sky-950 rounded text-[10px] font-extrabold leading-none">
+                                  {p.crmEditHistory.length}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSendSmsModal(p)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 hover:text-emerald-950 border border-emerald-300 hover:border-emerald-500 rounded-lg text-[11px] font-bold transition cursor-pointer"
+                              title="Send SMS to this patient"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>Send SMS</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -936,6 +1302,531 @@ export const CrmDashboard: React.FC<CrmDashboardProps> = ({
           </div>
         )}
       </div>
+
+      {/* CRM Edit History Popup Modal */}
+      {historyModalPatient && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setHistoryModalPatient(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300 shrink-0">
+                  <History className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-extrabold tracking-tight truncate">
+                    CRM Edit History
+                  </h3>
+                  <p className="text-xs text-slate-300 truncate">
+                    {historyModalPatient.name} • {historyModalPatient.phone}
+                    {(perDateSerialMap.get(historyModalPatient.id) || historyModalPatient.serialNo)
+                      ? ` • SL #${perDateSerialMap.get(historyModalPatient.id) ?? historyModalPatient.serialNo}`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryModalPatient(null)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                title="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Metadata & Column Filter Bar */}
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600">
+                <span>
+                  Entry By: <strong className="text-slate-900">{historyModalPatient.createdByName || '—'}</strong>
+                </span>
+                <span>
+                  Registered: <strong className="text-slate-900">{formatDateTimeDisplay(historyModalPatient.createdAt)}</strong>
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold text-slate-500">Column:</span>
+                <select
+                  value={historyFieldFilter}
+                  onChange={(e) => setHistoryFieldFilter(e.target.value)}
+                  className="px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                >
+                  <option value="all">All Columns</option>
+                  {historyAvailableFields.map((item) => (
+                    <option key={item.field} value={item.field}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Timeline Body */}
+            <div className="p-6 overflow-y-auto flex-1 space-y-4 bg-slate-50/40">
+              {isHistoryLoading && historyEntries.length === 0 ? (
+                <div className="py-12 text-center text-slate-500 text-xs font-semibold">
+                  Loading edit history...
+                </div>
+              ) : filteredHistoryEntries.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                    <History className="w-5 h-5" />
+                  </div>
+                  <p className="text-sm font-bold text-slate-700">No edit history recorded yet</p>
+                  <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                    Any future updates to this patient&apos;s fields will appear here with the user name, date, and time.
+                  </p>
+                </div>
+              ) : (
+                filteredHistoryEntries.map((entry) => {
+                  const isCreated = entry.action === 'created';
+                  return (
+                    <div
+                      key={entry.id}
+                      className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                            <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>{entry.editedByName || entry.editedByUsername || 'Staff'}</span>
+                          </span>
+                          {entry.editedByRole && (
+                            <span className="px-2 py-0.5 bg-slate-100 text-slate-700 border border-slate-200 rounded text-[10px] font-bold">
+                              {entry.editedByRole}
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              isCreated
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-sky-50 text-sky-800 border-sky-200'
+                            }`}
+                          >
+                            {isCreated ? 'Registered' : 'Edited'}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-500 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-slate-400" />
+                          {formatDateTimeDisplay(entry.editedAt)}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                        {(entry.changes || []).map((ch, idx) => (
+                          <div
+                            key={`${entry.id}-${ch.field}-${idx}`}
+                            className="flex flex-wrap items-center gap-2 text-xs bg-slate-50/70 rounded-lg px-2.5 py-1.5 border border-slate-100"
+                          >
+                            <span className="font-bold text-slate-700 min-w-[125px]">
+                              {ch.label}:
+                            </span>
+                            {isCreated ? (
+                              <span className="px-2 py-0.5 bg-emerald-50 text-emerald-900 border border-emerald-200 rounded font-semibold break-all">
+                                {ch.newValue || '—'}
+                              </span>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-2 py-0.5 bg-rose-50 text-rose-800 border border-rose-200 rounded line-through decoration-rose-400 break-all">
+                                  {ch.oldValue || 'Empty'}
+                                </span>
+                                <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span className="px-2 py-0.5 bg-emerald-50 text-emerald-900 border border-emerald-200 rounded font-semibold break-all">
+                                  {ch.newValue || 'Empty'}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
+              <span className="text-slate-500 font-medium">
+                {filteredHistoryEntries.length} {filteredHistoryEntries.length === 1 ? 'record' : 'records'} shown
+              </span>
+              <button
+                type="button"
+                onClick={() => setHistoryModalPatient(null)}
+                className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold cursor-pointer transition"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Send SMS Popup Modal */}
+      {smsModalPatient && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSmsModalPatient(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="bg-gradient-to-r from-emerald-950 to-slate-900 text-white px-6 py-4 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0">
+                  <Send className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-extrabold tracking-tight truncate">
+                    Send SMS to Patient
+                  </h3>
+                  <p className="text-xs text-emerald-200 truncate">
+                    {smsModalPatient.name} • {smsModalPatient.phone}
+                    {(perDateSerialMap.get(smsModalPatient.id) || smsModalPatient.serialNo)
+                      ? ` • SL #${perDateSerialMap.get(smsModalPatient.id) ?? smsModalPatient.serialNo}`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSmsModalPatient(null)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                title="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-6 overflow-y-auto flex-1 space-y-5">
+              {!smsGatewayConfigured && (
+                <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs font-semibold text-amber-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    SMS Gateway API Key or Sender ID is not configured yet. Ask System Admin to set it up under <strong>Settings → SMS Gateway &amp; Templates</strong>.
+                  </span>
+                </div>
+              )}
+
+              <form onSubmit={handleDispatchPatientSms} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">Recipient Mobile Number *</label>
+                    <input
+                      type="text"
+                      required
+                      value={smsPhone}
+                      onChange={(e) => setSmsPhone(e.target.value)}
+                      placeholder="017XXXXXXXX"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700">Choose SMS Template</label>
+                    <select
+                      value={smsTemplateId}
+                      onChange={(e) => handleSelectSmsTemplate(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      <option value="">-- Custom Message --</option>
+                      {smsTemplates.map(tpl => (
+                        <option key={tpl.id} value={tpl.id}>{tpl.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {(() => {
+                  const metrics = getSmsMetrics(smsMessage);
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-[11px] font-bold text-slate-700">SMS Message *</label>
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold border ${
+                              metrics.isUnicode
+                                ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                : 'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {metrics.isUnicode ? 'Bangla / Unicode' : 'English / Text'}
+                          </span>
+                          <span className="text-slate-500 font-semibold">
+                            {metrics.length} chars • {metrics.segments} SMS
+                          </span>
+                        </div>
+                      </div>
+                      <textarea
+                        rows={4}
+                        required
+                        value={smsMessage}
+                        onChange={(e) => setSmsMessage(e.target.value)}
+                        placeholder="Type English or Bangla SMS..."
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                  );
+                })()}
+
+                {smsFeedback && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                      smsFeedback.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    {smsFeedback.type === 'success' ? (
+                      <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    )}
+                    <span>{smsFeedback.text}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <select
+                    value={smsLabel}
+                    onChange={(e) => setSmsLabel(e.target.value as 'transactional' | 'promotional')}
+                    className="px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-700"
+                  >
+                    <option value="transactional">Label: Transactional</option>
+                    <option value="promotional">Label: Promotional</option>
+                  </select>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSmsModalPatient(null)}
+                      className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSendingSms || !smsPhone.trim() || !smsMessage.trim()}
+                      className="flex items-center gap-2 px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{isSendingSms ? 'Sending...' : 'Send SMS'}</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Per-patient SMS Sent History */}
+              <div className="pt-4 border-t border-slate-200 space-y-3">
+                <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <MessageSquareText className="w-4 h-4 text-emerald-600" />
+                  <span>Previous SMS Sent to {smsModalPatient.name}</span>
+                </h4>
+
+                {isLoadingPatientSmsLogs ? (
+                  <p className="text-xs text-slate-500">Loading patient SMS history...</p>
+                ) : patientSmsLogs.length === 0 ? (
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                    No SMS has been sent to this patient yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {patientSmsLogs.map(log => (
+                      <div key={log.id} className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                log.status === 'sent'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-rose-50 text-rose-800 border-rose-200'
+                              }`}
+                            >
+                              {log.status === 'sent' ? 'Sent' : `Failed${log.errorCode ? ` (${log.errorCode})` : ''}`}
+                            </span>
+                            <span className="font-bold text-slate-800">{log.sentByName || log.sentByUsername}</span>
+                            {log.templateName && (
+                              <span className="text-[10px] text-sky-700 font-semibold">• {log.templateName}</span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-slate-500 font-medium">
+                            {formatDateTimeDisplay(log.sentAt)}
+                          </span>
+                        </div>
+                        <p className="text-slate-700 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/80 whitespace-pre-wrap">
+                          {log.message}
+                        </p>
+                        {log.status === 'failed' && log.errorMessage && (
+                          <p className="text-[11px] text-rose-600 font-medium">{log.errorMessage}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global CRM SMS Logs Modal */}
+      {isAllSmsLogsOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsAllSmsLogsOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
+                  <MessageSquareText className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-extrabold">CRM SMS Delivery &amp; Activity Logs</h3>
+                  <p className="text-xs text-slate-300">Track all patient SMS sent, who sent them, date/time &amp; gateway status</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAllSmsLogsOpen(false)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="relative w-full sm:w-80">
+                <input
+                  type="text"
+                  value={smsLogsSearch}
+                  onChange={(e) => setSmsLogsSearch(e.target.value)}
+                  placeholder="Search patient, phone, message, sent by..."
+                  className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleOpenAllSmsLogs}
+                disabled={isLoadingAllSmsLogs}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAllSmsLogs ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div className="overflow-auto flex-1">
+              {isLoadingAllSmsLogs ? (
+                <div className="py-12 text-center text-xs text-slate-500 font-semibold">Loading SMS logs...</div>
+              ) : filteredAllSmsLogs.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500 font-semibold">No SMS logs found.</div>
+              ) : (
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-100 text-slate-700 uppercase text-[11px] font-bold border-b border-slate-200 sticky top-0">
+                    <tr>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Date &amp; Time</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Patient / Phone</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Message</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Status</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">Sent By</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap text-right">DLR</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredAllSmsLogs.map(log => (
+                      <tr key={log.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-2.5 whitespace-nowrap text-slate-600">
+                          {formatDateTimeDisplay(log.sentAt)}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <div className="font-bold text-slate-900">{log.isTest ? 'Test SMS' : (log.patientName || 'Patient')}</div>
+                          <div className="text-[11px] text-slate-500 font-mono">{log.normalizedPhone || log.phone}</div>
+                        </td>
+                        <td className="px-4 py-2.5 max-w-sm">
+                          <p className="text-slate-700 whitespace-pre-wrap">{log.message}</p>
+                          {log.templateName && (
+                            <span className="text-[10px] text-sky-700 font-semibold">Template: {log.templateName}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          {log.status === 'sent' ? (
+                            <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded text-[10px] font-bold">
+                              Sent{log.shootId ? ` • #${log.shootId}` : ''}
+                            </span>
+                          ) : (
+                            <div>
+                              <span className="px-2 py-0.5 bg-rose-50 text-rose-800 border border-rose-200 rounded text-[10px] font-bold">
+                                Failed{log.errorCode ? ` (${log.errorCode})` : ''}
+                              </span>
+                              {log.errorMessage && (
+                                <div className="text-[10px] text-rose-600 mt-0.5 max-w-[200px] truncate" title={log.errorMessage}>
+                                  {log.errorMessage}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap font-medium text-slate-700">
+                          {log.sentByName || log.sentByUsername || '—'}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap text-right">
+                          {log.shootId ? (
+                            <div className="inline-flex flex-col items-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleCheckSmsDlr(log.shootId!)}
+                                className="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded text-[10px] font-bold cursor-pointer"
+                              >
+                                Check DLR
+                              </button>
+                              {dlrStatusMap[log.shootId] && (
+                                <span className="text-[10px] text-slate-600 max-w-[160px] truncate" title={dlrStatusMap[log.shootId]}>
+                                  {dlrStatusMap[log.shootId]}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
+              <span className="text-slate-500 font-medium">{filteredAllSmsLogs.length} logs shown</span>
+              <button
+                type="button"
+                onClick={() => setIsAllSmsLogsOpen(false)}
+                className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
