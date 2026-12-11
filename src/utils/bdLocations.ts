@@ -1,92 +1,57 @@
 import {
-  getDistricts,
-  getUpazilasByDistrict,
-  getDhakaAreas,
-  District
-} from 'bangladesh-geojson';
+  BD_DISTRICTS,
+  BD_DHAKA_CITY_AREAS,
+  BD_UPAZILAS_BY_DISTRICT
+} from '../data/bdLocationData';
 
 export interface BdDistrictOption {
   id: string;
   name: string;
-  bnName: string;
   label: string;
 }
 
 export interface BdUpazilaOption {
   value: string;
   label: string;
-  bnName: string;
   group?: 'city' | 'upazila';
 }
 
-const rawDistricts: District[] = getDistricts();
+export const BD_DISTRICT_OPTIONS: BdDistrictOption[] = BD_DISTRICTS.map((name, idx) => ({
+  id: String(idx + 1),
+  name,
+  label: name
+}));
 
-// Put Dhaka first for quick hospital desk access, followed by all other 63 districts alphabetically
-export const BD_DISTRICT_OPTIONS: BdDistrictOption[] = [...rawDistricts]
-  .sort((a, b) => {
-    if (a.id === '1') return -1;
-    if (b.id === '1') return 1;
-    return a.name.localeCompare(b.name);
-  })
-  .map((d) => ({
-    id: d.id,
-    name: d.name,
-    bnName: d.bn_name,
-    label: d.name
-  }));
-
-const districtByLowerName = new Map<string, District>();
-for (const d of rawDistricts) {
-  districtByLowerName.set(d.name.trim().toLowerCase(), d);
-  if (d.bn_name) {
-    districtByLowerName.set(d.bn_name.trim().toLowerCase(), d);
-  }
+const districtByLowerName = new Map<string, string>();
+for (const d of BD_DISTRICTS) {
+  districtByLowerName.set(d.trim().toLowerCase(), d);
 }
 
-export function findBdDistrict(districtName?: string): District | undefined {
+export function findBdDistrict(districtName?: string): string | undefined {
   if (!districtName) return undefined;
   return districtByLowerName.get(districtName.trim().toLowerCase());
 }
 
 export function getUpazilaOptionsForDistrict(districtName?: string): BdUpazilaOption[] {
-  const district = findBdDistrict(districtName);
-  if (!district) return [];
+  const canonicalDistrict = findBdDistrict(districtName);
+  if (!canonicalDistrict) return [];
 
-  const districtUpazilas = getUpazilasByDistrict(district.id)
-    .map((u) => ({
-      value: u.name.trim(),
-      bnName: u.bn_name?.trim() || '',
-      label: u.name.trim(),
-      group: 'upazila' as const
-    }))
-    .sort((a, b) => a.value.localeCompare(b.value));
+  const upazilas = (BD_UPAZILAS_BY_DISTRICT[canonicalDistrict] || []).map((name) => ({
+    value: name,
+    label: name,
+    group: 'upazila' as const
+  }));
 
-  // For Dhaka District (id: "1"), include both Dhaka City areas (Dhanmondi, Gulshan, Uttara, Mirpur, etc.)
-  // and Dhaka District rural upazilas (Savar, Dhamrai, Keraniganj, Dohar, Nawabganj).
-  if (district.id === '1') {
-    const seen = new Set<string>(districtUpazilas.map((u) => u.value.toLowerCase()));
-    const cityAreas: BdUpazilaOption[] = [];
-
-    for (const area of getDhakaAreas()) {
-      const cleanName = area.name?.trim();
-      if (!cleanName) continue;
-      const key = cleanName.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const cleanBn = area.bn_name?.trim() || '';
-      cityAreas.push({
-        value: cleanName,
-        bnName: cleanBn,
-        label: cleanName,
-        group: 'city'
-      });
-    }
-
-    cityAreas.sort((a, b) => a.value.localeCompare(b.value));
-    return [...cityAreas, ...districtUpazilas];
+  if (canonicalDistrict === 'Dhaka') {
+    const cityAreas: BdUpazilaOption[] = BD_DHAKA_CITY_AREAS.map((name) => ({
+      value: name,
+      label: name,
+      group: 'city' as const
+    }));
+    return [...cityAreas, ...upazilas];
   }
 
-  return districtUpazilas;
+  return upazilas;
 }
 
 export function buildPatientAddress(params: {
@@ -127,23 +92,20 @@ export function parsePatientAddress(rawAddress?: string): {
     return { district: '', upazila: '', detail: '' };
   }
 
-  // Check if the last segment matches a Bangladesh district
   const lastSeg = segments[segments.length - 1];
   const matchedDistrict = findBdDistrict(lastSeg);
 
   if (matchedDistrict) {
-    const upazilaOpts = getUpazilaOptionsForDistrict(matchedDistrict.name);
+    const upazilaOpts = getUpazilaOptionsForDistrict(matchedDistrict);
     if (segments.length >= 2) {
       const prevSeg = segments[segments.length - 2];
       const matchedUpazila = upazilaOpts.find(
-        (u) =>
-          u.value.toLowerCase() === prevSeg.toLowerCase() ||
-          (u.bnName && u.bnName.toLowerCase() === prevSeg.toLowerCase())
+        (u) => u.value.toLowerCase() === prevSeg.toLowerCase()
       );
 
       if (matchedUpazila) {
         return {
-          district: matchedDistrict.name,
+          district: matchedDistrict,
           upazila: matchedUpazila.value,
           detail: segments.slice(0, -2).join(', ')
         };
@@ -151,7 +113,7 @@ export function parsePatientAddress(rawAddress?: string): {
     }
 
     return {
-      district: matchedDistrict.name,
+      district: matchedDistrict,
       upazila: '',
       detail: segments.slice(0, -1).join(', ')
     };
